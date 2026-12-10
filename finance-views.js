@@ -4,6 +4,143 @@ export const assetClassLabels = {
   loan_liability: '中长期负债', other_liability: '其他负债',
 };
 
+export const researchMarkets = { cn_etf: 'A 股 / ETF', cn_fund: '场外基金', global_equity: '美股 / 港股', bond_cash: '固收 / 货基', other: '其他' };
+export const researchStatuses = { watching: '观察中', researching: '深入研究', holding: '已持有', paused: '暂缓', archived: '归档' };
+export const researchStances = { bullish: '看好', neutral: '中性观察', cautious: '谨慎回避' };
+export const reviewLabels = { overdue: '已逾期', due: '今日到期', upcoming: '临近复盘' };
+const percent = (value, privacy) => value == null ? '—' : privacy ? '••••' : `${value.toFixed(2)}%`;
+
+export function trendTable(trends, { amount, ratio, privacy = false }) {
+  const months = value => value == null ? '—' : privacy ? '••••' : value.toFixed(2);
+  return {
+    headers: ['月份', '收入', '支出', '收支结余', '日常净现金流', '结余率', '已核实总资产', '独立持仓市值',
+      '综合总资产', '已核实总负债', '综合净资产', '已核实流动资产', '应急金覆盖月数'],
+    rows: (trends ?? []).map(row => [row.month, amount(row.incomeCents), amount(row.expenseCents), amount(row.netCents),
+      amount(row.dailyNetCashFlowCents), ratio(row.savingsRate), amount(row.verifiedAssetCents), amount(row.independentHoldingCents),
+      amount(row.totalAssetsCents), amount(row.verifiedLiabilityCents), amount(row.netWorthCents), amount(row.verifiedLiquidAssetCents),
+      months(row.emergencyCoverageMonths)]),
+  };
+}
+
+export const cashFrequencies = { monthly: '每月', quarterly: '每季', yearly: '每年' };
+
+export function forecastView(forecast, items, { amount, privacy = false }) {
+  const money = value => privacy ? '••••' : value == null ? '待核实' : amount(value);
+  const pending = forecast.startingBalanceStatus === 'partial' || forecast.startingLiquidCents == null;
+  const initial = forecast.startingBalanceStatus === 'partial' && !privacy ? amount(forecast.startingLiquidCents) + '（部分账户已核实）' : money(forecast.startingLiquidCents);
+  return {
+    fields: [['起始月份', forecast.baseMonth], ['起始已核实流动资产', initial],
+      ['应急金目标', money(forecast.emergencyTargetCents)],
+      ['最低流动资金', pending || privacy ? money(null) : `${forecast.lowestLiquidMonth} · ${money(forecast.lowestLiquidCents)}`],
+      ['首次资金缺口', privacy ? '••••' : pending ? '待核实' : forecast.firstShortfallMonth ?? '未来 12 个月内无缺口'],
+      ['留足应急金后当前可自由支配金额', money(forecast.freelyAvailableCents)]],
+    headers: ['月份', '预计流入', '预计流出', '净变动', '预计期末流动资金', '较应急金目标差额', '资金状态'],
+    rows: forecast.months.map(row => [row.month, money(row.inflowCents), money(row.outflowCents), money(row.netCents),
+      money(row.endingLiquidCents), money(row.emergencyDeltaCents), privacy ? '••••' : pending ? '待核实' : row.hasShortfall ? '资金缺口' :
+        row.belowEmergency ? '低于应急金目标' : row.belowEmergency === null ? '应急金目标待设' : '达到应急金目标']),
+    items: (items ?? []).map((row, index) => ({
+      id: row.id, title: privacy ? `计划项 ${index + 1}` : row.name, note: privacy ? '' : row.note,
+      fields: [['方向', row.direction === 'income' ? '收入' : '支出'], ['金额', money(row.amountCents)],
+        ['时间', row.kind === 'one_time' ? row.targetMonth :
+          `${cashFrequencies[row.frequency]} · ${row.startMonth}${row.endMonth ? ' 至 ' + row.endMonth : ' 起'}`],
+        ['状态', row.active ? '启用' : '停用'],
+        ...(row.essential || row.subscription ? [['标签', [row.essential ? '必要支出' : '', row.subscription ? '订阅' : ''].filter(Boolean).join(' · ')]] : [])],
+    })),
+  };
+}
+
+export function researchContextFields(context, { amount, privacy = false }) {
+  if (!context) return [];
+  const { holding, colab } = context;
+  const text = value => value == null ? '—' : privacy ? '••••' : value;
+  const money = value => value == null ? '—' : privacy ? '••••' : amount(value);
+  return [
+    ['账本月份', text(context.month)], ['已核实流动资产', money(context.verifiedLiquidAssetCents)],
+    ['应急金覆盖月数', text(context.emergencyCoverageMonths?.toFixed(2))],
+    ...(holding ? [['持仓估值日期', text(holding.valuationDate)], ['持仓成本', money(holding.costCents)],
+      ['持仓市值', money(holding.marketValueCents)], ['持仓收益率', percent(holding.returnRate == null ? null : 100 * holding.returnRate, privacy)]] : []),
+    ...(colab ? [['Colab 行情日期', text(colab.asOfDate)], ['Colab 参考单价', colab.referencePriceDecimal ? text('¥' + colab.referencePriceDecimal) : money(colab.referencePriceCents)],
+      ['Colab 年化收益', percent(colab.cagrPct, privacy)], ['Colab 最大回撤', percent(colab.maxDrawdownPct, privacy)],
+      ['PE 分位', percent(colab.pePercentile, privacy)], ['PB 分位', percent(colab.pbPercentile, privacy)]] : []),
+  ];
+}
+
+export function researchMetricFields(row, { amount, privacy = false, portfolio = false }) {
+  const pct = value => percent(value, privacy);
+  if (!row) return [];
+  return [
+    ...(!portfolio ? [['行情日期', privacy ? '••••' : row.asOfDate], ['人民币参考单价', privacy ? '••••' : row.referencePriceDecimal ? '¥' + row.referencePriceDecimal : row.referencePriceCents == null ? '—' : amount(row.referencePriceCents)]] : []),
+    ['年化收益', pct(row.cagrPct)], ['年化波动', pct(row.volatilityPct)],
+    ['最大回撤', pct(row.maxDrawdownPct)], ['夏普比率', row.sharpeRatio == null ? '—' : privacy ? '••••' : row.sharpeRatio.toFixed(2)],
+    ...(!portfolio ? [['近一年收益', pct(row.oneYearReturnPct)], ['PE 分位', pct(row.pePercentile)],
+      ['PB 分位', pct(row.pbPercentile)], ['股息率', pct(row.dividendYieldPct)]] : []),
+  ];
+}
+
+export function researchRunSections(run, privacy = false) {
+  if (!run) return [];
+  const quantiles = row => [['P10', percent(row.p10Pct, privacy)], ['P50', percent(row.p50Pct, privacy)], ['P90', percent(row.p90Pct, privacy)]];
+  return [
+    { title: '组合回测', fields: researchMetricFields(run.portfolioSummary, { privacy, portfolio: true }),
+      note: run.portfolioSummary ? '' : '本批次缺少可用组合回测。' },
+    ...(run.monteCarlo ? [{ title: '一年期蒙特卡洛', fields: [['模拟次数', privacy ? '••••' : String(run.monteCarlo.runs)],
+      ...quantiles(run.monteCarlo)], children: run.monteCarlo.dca ?
+      [{ title: '等额月度定投情景', fields: quantiles(run.monteCarlo.dca) }] : [] }] : []),
+  ];
+}
+
+export function researchItemFields(row, privacy = false) {
+  return [
+    ['市场', researchMarkets[row.market]], ['资产大类', assetClassLabels[row.assetClass]], ['状态', researchStatuses[row.status]],
+    ['核心逻辑', privacy ? '••••' : row.thesis || '—'], ['风险与退出条件', privacy ? '••••' : row.risks || '—'],
+    ['目标估值区间', privacy ? '••••' : row.targetRange || '—'],
+  ];
+}
+
+export function researchReferenceFields(row, amount, privacy = false) {
+  const { referenceValuation: reference, holding } = row;
+  return reference && holding ? [
+    ['已核实市值', amount(holding.marketValueCents)], ['当前估值日期', privacy ? '••••' : holding.valuationDate],
+    ['参考市值', amount(reference.referenceValueCents)], ['参考差额', amount(reference.differenceCents)],
+  ] : [];
+}
+
+export function researchSections(snapshot, { amount, privacy = false }) {
+  const run = snapshot?.latestRun;
+  if (!snapshot) return [];
+  const now = new Date();
+  const today = now.toLocaleDateString('sv-SE');
+  now.setDate(now.getDate() + 14);
+  const deadline = now.toLocaleDateString('sv-SE');
+  const reminders = snapshot.items.flatMap(item => item.notes.filter(note => note.reviewDate && note.reviewDate <= deadline)
+    .map(note => ({ item, note }))).sort((a, b) => a.note.reviewDate.localeCompare(b.note.reviewDate));
+  const noteSection = (note, title = note.title) => ({
+    title: privacy ? '研究笔记' : title,
+    fields: [['日期', privacy ? '••••' : note.noteDate], ['立场', privacy ? '••••' : researchStances[note.stance]],
+      ...(note.reviewDate ? [['复盘日期', privacy ? '••••' : note.reviewDate]] : [])],
+    note: privacy ? '' : note.summary,
+    children: note.contextSnapshot ? [{ title: '保存时的财务与估值', fields: researchContextFields(note.contextSnapshot, { amount, privacy }) }] : [],
+  });
+  return [
+    ...(reminders.length ? [{ title: '笔记复盘提醒', children: reminders.map(({ item, note }) => {
+      const status = note.reviewDate < today ? 'overdue' : note.reviewDate === today ? 'due' : 'upcoming';
+      return noteSection(note, `${reviewLabels[status]} · ${item.name} · ${note.title}`);
+    }) }] : []),
+    ...(run ? [{ title: '最新 Colab 批次', fields: [['批次日期', privacy ? '••••' : run.runDate], ['数据来源', privacy ? '••••' : run.dataSource]],
+      note: privacy ? '' : run.note, children: researchRunSections(run, privacy) }] : []),
+    { title: '投研标的', children: snapshot.items.map((row, index) => ({
+      title: privacy ? `标的 ${index + 1}` : `${row.name} · ${row.symbol}`,
+      fields: researchItemFields(row, privacy),
+      children: [
+        ...(row.latestMetric ? [{ title: '最新量化体检', fields: researchMetricFields(row.latestMetric, { amount, privacy }),
+          note: privacy ? '' : row.latestMetric.signalSummary }] : []),
+        ...(row.referenceValuation ? [{ title: '参考估值', fields: researchReferenceFields(row, amount, privacy) }] : []),
+        ...row.notes.map(note => noteSection(note)),
+      ],
+    })), note: snapshot.items.length ? '' : '暂无投研标的。' },
+  ];
+}
+
 export function planningSections(diagnostics, portfolio, { amount, ratio, privacy = false }) {
   const { budget, savings, emergency, allocation } = diagnostics;
   const money = value => value == null ? '—' : amount(value);
@@ -13,7 +150,7 @@ export function planningSections(diagnostics, portfolio, { amount, ratio, privac
     value.overBudgetCents > 0 ? ['超支', money(value.overBudgetCents)] : ['剩余', money(value.remainingCents)],
   ];
   const basis = emergency.basis === 'custom' ? '自定义月支出' : emergency.basis === 'recent_expenses' ?
-    `近 3 个月有支出月份的平均值（${emergency.basisMonths.join('、')}）` : '近 3 个月暂无支出记录';
+    `月均样本 ${emergency.basisMonths.length} 个月（${emergency.basisMonths.join('、')}）${emergency.sampleStatus === 'estimated' ? ' · 暂估' : ''}` : '近 3 个月暂无支出记录';
   const pending = emergency.pendingAccounts.length;
   const coverageNote = pending ? `有 ${pending} 个流动账户待核实或仅有推算余额，当前覆盖月数暂未计入这些账户。${privacy ? '' : ` ${emergency.pendingAccounts.join('、')}`}` : '';
   const sections = [
@@ -22,8 +159,8 @@ export function planningSections(diagnostics, portfolio, { amount, ratio, privac
     })) },
     { title: '储蓄率', fields: [['实际结余率', ratio(savings.actualRate)], ['目标储蓄率', ratio(savings.targetRate)],
       ['实际结余', money(savings.actualCents)], ['目标储蓄额', money(savings.targetCents)], ['较目标差额', money(savings.differenceCents)]] },
-    { title: '应急金', fields: [['已核实流动资产', money(emergency.liquidCents)], ['基准月支出', money(emergency.baseCents)],
-      ['基准来源', basis], ['可覆盖', months(emergency.coverageMonths)], ['目标覆盖', months(emergency.targetMonths)],
+    { title: '应急金', fields: [['已核实流动资产', emergency.liquidCents == null ? '待核实' : amount(emergency.liquidCents)], ['基准月支出', money(emergency.baseCents)],
+      ['基准来源', basis], ['可覆盖', emergency.coverageMonths == null ? '待核实' : months(emergency.coverageMonths)], ['目标覆盖', months(emergency.targetMonths)],
       ['应急金目标', money(emergency.targetCents)], emergency.surplusCents > 0 ? ['富余', money(emergency.surplusCents)] : ['缺口', money(emergency.gapCents)]],
     note: coverageNote },
     { title: '资产配置', fields: [['综合资产', money(allocation.totalAssetsCents)]], children: allocation.rows.map(row => ({
@@ -37,7 +174,7 @@ export function planningSections(diagnostics, portfolio, { amount, ratio, privac
   children: portfolio.holdings.map((row, index) => ({
     title: privacy ? `持仓 ${index + 1}` : [row.name, row.code].filter(Boolean).join(' · '),
     fields: [['资产大类', assetClassLabels[row.assetClass]], ['入表口径', row.includeInNetWorth ? '独立计入' : '仅统计持仓盈亏'],
-      ['估值日期', row.valuationDate], ['份额', privacy ? '••••' : row.units], ['成本', money(row.costCents)], ['市值', money(row.marketValueCents)],
+      ['估值日期', privacy ? '••••' : row.valuationDate], ['份额', privacy ? '••••' : row.units], ['成本', money(row.costCents)], ['市值', money(row.marketValueCents)],
       ['浮动盈亏', money(row.profitCents)], ['收益率', ratio(row.returnRate)], ['持仓占比', ratio(row.weight)],
       ...(!privacy && row.account ? [['关联账户', row.account]] : [])],
     note: privacy ? '' : row.note,
