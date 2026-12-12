@@ -165,6 +165,7 @@ export function mobileForecast(month, items, privacy) {
 
 const updateInterval = 30_000;
 const updateFailed = '检查更新失败，请稍后重试';
+const checkedTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 
 export function mountMobileUpdates({ button, status, state, passphraseInput, isUnlocking }, { window, document, navigator } = globalThis) {
   const serviceWorker = navigator.serviceWorker;
@@ -184,14 +185,16 @@ export function mountMobileUpdates({ button, status, state, passphraseInput, isU
 
   function reload(automatic = false) {
     if (reloading) return;
-    const key = `pfa_mobile_sw_reload:${controller.scriptURL}`;
-    try {
-      const now = Date.now();
-      const lastReload = window.sessionStorage.getItem(key);
-      if (automatic && lastReload !== null && now - Number(lastReload) < updateInterval) return;
-      window.sessionStorage.setItem(key, String(now));
-    } catch {
-      if (automatic) return;
+    if (controller) {
+      const key = `pfa_mobile_sw_reload:${controller.scriptURL}`;
+      try {
+        const now = Date.now();
+        const lastReload = window.sessionStorage.getItem(key);
+        if (automatic && lastReload !== null && now - Number(lastReload) < updateInterval) return;
+        window.sessionStorage.setItem(key, String(now));
+      } catch {
+        if (automatic) return;
+      }
     }
     reloading = true;
     window.location.reload();
@@ -205,6 +208,7 @@ export function mountMobileUpdates({ button, status, state, passphraseInput, isU
     worker?.removeEventListener('statechange', onWorkerStateChange);
     if (!manual || updateReady) return;
     button.disabled = false;
+    button.textContent = '检查更新';
     if (message) status.textContent = message;
   }
 
@@ -216,6 +220,7 @@ export function mountMobileUpdates({ button, status, state, passphraseInput, isU
     if (replacing) {
       updateReady = true;
       button.textContent = '更新版本';
+      button.classList.add('has-update');
       button.disabled = false;
       status.textContent = '发现新版，点击更新';
       if (!state.snapshot && !isUnlocking() && !passphraseInput.value) reload(true);
@@ -255,12 +260,18 @@ export function mountMobileUpdates({ button, status, state, passphraseInput, isU
       return;
     }
     if (!navigator.onLine || !registration) {
-      if (manual) status.textContent = !navigator.onLine ? '当前离线，联网后可检查更新' :
-        serviceWorker ? '离线更新未就绪，请稍后重试' : '当前环境不支持离线更新';
+      if (!manual) return;
+      if (!navigator.onLine) status.textContent = '当前离线，联网后可检查更新';
+      else if (serviceWorker) status.textContent = '离线更新未就绪，请稍后重试';
+      else {
+        status.textContent = '正在刷新页面…';
+        reload();
+      }
       return;
     }
     if (manual) {
       button.disabled = true;
+      button.textContent = '检查中…';
       status.textContent = '正在检查更新…';
     }
     if (check) {
@@ -284,7 +295,9 @@ export function mountMobileUpdates({ button, status, state, passphraseInput, isU
     if (check !== attempt) return;
     onControllerChange();
     watchUpdate();
-    if (check === attempt && !attempt.worker) finishCheck('已是最新版本');
+    if (check === attempt && !attempt.worker) {
+      finishCheck(attempt.manual ? `已是云端最新版（${checkedTime.format(Date.now())} 已检查）` : undefined);
+    }
   }
 
   button.addEventListener('click', () => checkForUpdate(true));

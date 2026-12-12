@@ -215,6 +215,7 @@ input, select { width: 100%; font-size: 16px; }
 input:focus, select:focus { border-color: var(--accent); }
 .control { font-weight: 580; transition: background .14s ease, color .14s ease; }
 .control:active, .row-action:active, nav button:active { background: var(--surface-subtle); }
+.check-update.has-update { background: var(--accent-soft); border-color: var(--accent); color: var(--ink); font-weight: 680; }
 .main-action {
   color: #ffffff;
   background: var(--accent);
