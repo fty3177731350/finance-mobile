@@ -57,8 +57,8 @@ export function createVaultState(decrypt = decryptVault) {
     setPrivacy(value) { state.privacy = value; if (value) state.query = ''; },
     rowById(id) { return rowsById.get(id); },
     filterCategory(type, index) { Object.assign(state, { type, category: index, drill: null, page: 'transactions', query: '' }); },
-    openDrill(drill) { state.drill = { ...drill, fromPage: state.page }; state.page = 'transactions'; },
-    closeDrill() { state.page = state.drill.fromPage; state.drill = null; },
+    openDrill(drill, anchor = null) { state.drill = { ...drill, fromPage: state.page, anchor }; state.page = 'transactions'; },
+    closeDrill() { const anchor = state.drill?.anchor ?? null; state.page = state.drill.fromPage; state.drill = null; return anchor; },
     rowsForPeriod(period) { return period.transactionIds.map(id => rowsById.get(id)).filter(Boolean); },
     transactions() {
       const month = state.current;
@@ -300,6 +300,11 @@ function mount() {
 
   function categories(month) {
     view.append(el('h2', '收支分类'));
+    const hasGeneric = !state.privacy && month.transactions.some(row => !row.excluded && row.kind !== 'transfer' &&
+      row.amountCents < 0 && row.classificationBasis === 'original' && !row.categoryChild);
+    if (hasGeneric) {
+      view.append(el('p', '含银行或支付渠道原账笼统分类，可在电脑桌面端（Finance.cmd personal）的「月度报表 → 待归类商户」按商户一键归入蜜蜂分类后重新同步。', 'quiet'));
+    }
     if (!state.privacy && month.reports?.income?.categoryHierarchy?.length) {
       appendChart(categoryShareChart(month.reports.income.categoryHierarchy, { amount, privacy: state.privacy, title: '一级支出大类占比' }));
     }
@@ -365,8 +370,12 @@ function mount() {
     for (const period of model.periods) coverage.append(el('li', `${period.month} · ${period.coverage}`));
     view.append(coverage);
 
-    function rowPanel(row, nested = false) {
-      const drillTo = drill => { state.openDrill(drill); render(true); };
+    function rowPanel(row, nested = false, parentAnchorKey = row.key) {
+      const anchorKey = parentAnchorKey || row.key;
+      const drillTo = drill => {
+        state.openDrill(drill, { key: anchorKey, scrollY: typeof window !== 'undefined' ? window.scrollY : 0 });
+        render(true);
+      };
       const metrics = el('div', null, 'comparison-values');
       const cells = [...row.cells, { ...row.delta, label: row.sameDays ? `同期前 ${row.sameDays} 日差额` : '较上月差额' }];
       for (const { value, label, drill, duplicates, coverage } of cells) {
@@ -386,6 +395,7 @@ function mount() {
       const hasSummary = row.children.length || (!nested && row.kind === 'expense');
       if (!hasSummary) {
         const item = el('article', null, 'comparison-leaf');
+        item.dataset.anchorKey = row.key;
         const heading = el('h4');
         if (nested) heading.append(button(row.label, () => drillTo(row.cells[0].drill), 'comparison-child-link'));
         else heading.textContent = row.label;
@@ -393,13 +403,14 @@ function mount() {
         return item;
       }
       const item = el('details', null, 'comparison-category');
+      item.dataset.anchorKey = row.key;
       const title = el('summary', null, 'comparison-category-title');
       const figures = el('span', row.summary, 'figure');
       if (row.cells[0].duplicates) figures.append(el('small', '疑似重复', 'comparison-summary-mark duplicate-mark'));
       title.append(el('strong', row.label), figures);
       item.open = expanded.has(row.key);
       item.addEventListener('toggle', () => item.open ? expanded.add(row.key) : expanded.delete(row.key));
-      for (const child of row.children) body.append(rowPanel(child, true));
+      for (const child of row.children) body.append(rowPanel(child, true, row.key));
       item.append(title, body);
       return item;
     }
@@ -450,12 +461,12 @@ function mount() {
       comparisonValue(entry.cents, 'amountCents'), comparisonValue(entry.rows.length, 'count'),
       context.amountCents > 0 ? comparisonValue(entry.cents / context.amountCents, 'share') : '',
     ].filter(Boolean).join(' · ');
-    const open = (label, rows) => {
+    const open = (label, rows, anchorKey) => {
       const ids = new Set(rows.map(row => row.id));
       const duplicateCount = (month.crossSourceDuplicates ?? []).filter(pair => ids.has(pair.left.id) || ids.has(pair.right.id)).length;
       state.openDrill(comparisonDrill(label, [[month.month, { ...context,
         accounts: [...new Set(rows.map(row => row.account).filter(Boolean))], transactionIds: [...ids], duplicateCount,
-      }]]));
+      }]]), { key: anchorKey, scrollY: typeof window !== 'undefined' ? window.scrollY : 0 });
       render(true);
     };
     const panel = el('section', null, 'group comparison-group');
@@ -463,14 +474,15 @@ function mount() {
     for (const parent of groupBy(rows, row => row.categoryParent || row.category || '未分类')) {
       const token = `income:${parent.name}`;
       const item = el('details', null, 'comparison-category');
+      item.dataset.anchorKey = token;
       const title = el('summary', null, 'comparison-category-title');
       title.append(el('strong', parent.name), el('span', summary(parent), 'figure'));
       item.open = expanded.has(token);
       item.addEventListener('toggle', () => item.open ? expanded.add(token) : expanded.delete(token));
       const body = el('div', null, 'comparison-row-body');
-      body.append(button('查看一级明细', () => open(parent.name, parent.rows)));
+      body.append(button('查看一级明细', () => open(parent.name, parent.rows, token)));
       for (const child of groupBy(parent.rows, row => row.categoryChild ?? `${parent.name}·未细分`)) {
-        const action = button(null, () => open(child.name, child.rows), 'row-action split');
+        const action = button(null, () => open(child.name, child.rows, token), 'row-action split');
         action.append(el('strong', child.name), el('span', summary(child), 'figure'));
         body.append(action);
       }
@@ -482,13 +494,17 @@ function mount() {
 
   function wallet(month) {
     const close = month.walletClose;
-    view.append(el('h2', '钱包月结'));
+    view.append(el('h2', '账户月结'));
+    const alipaySection = el('section', null, 'group');
+    alipaySection.append(el('h3', '支付宝账户组'));
+    const shownWallet = new Set();
     function walletRow(name, status, opening, closing, difference) {
+      shownWallet.add(name);
       const entry = el('article', null, 'wallet-row');
       entry.append(el('h3', name), el('p', status, 'quiet'), fields([
         ['期初', amount(opening)], ['期末', amount(closing)], ['月结核对差额', amount(difference)],
       ], 'summary wallet-values'));
-      view.append(entry);
+      alipaySection.append(entry);
     }
     walletRow('余额宝', close ? '已核实月结' : month.walletOpeningCents != null ? '期初沿用上月月结，期末待核实' : '待核实',
       close?.openingCents ?? month.walletOpeningCents, close?.closingCents, close?.differenceCents);
@@ -498,7 +514,47 @@ function mount() {
     if (close?.scope === 'alipay' && close.combinedOpeningCents != null && close.combinedClosingCents != null) {
       walletRow('支付宝余额与余额宝合计', '其他资产及负债待核实', close.combinedOpeningCents, close.combinedClosingCents);
     }
-    if (month.accounts.length) {
+    view.append(alipaySection);
+    const reconciled = month.reports?.cashFlow?.reconciliation ?? [];
+    if (reconciled.length) {
+      const grouped = new Map();
+      for (const row of reconciled) {
+        const groupName = row.parentGroup || row.account;
+        if (!grouped.has(groupName)) grouped.set(groupName, []);
+        grouped.get(groupName).push(row);
+      }
+      let groupIndex = 0;
+      for (const [groupName, rows] of grouped) {
+        const otherRows = rows.filter(row => !shownWallet.has(row.account));
+        if (!otherRows.length) continue;
+        groupIndex++;
+        const section = el('section', null, 'group');
+        section.append(el('h3', state.privacy ? `账户组 ${groupIndex}` : groupName));
+        otherRows.forEach((row, index) => {
+          const isChannel = row.balanceRole === 'channel_only';
+          const statusLabel = isChannel ? '仅记账渠道' : (balanceNames[row.closingStatus] ?? '待核实');
+          const account = el('details', null, 'account-status');
+          account.open = !isChannel && row.closingStatus === 'verified';
+          account.append(el('summary', `${state.privacy ? `账户 ${index + 1}` : row.account} · ${statusLabel}`));
+          if (isChannel) {
+            account.append(fields([['本月渠道净额', amount(row.changeCents)]], 'summary'),
+              el('p', '仅记账渠道（资金由绑定银行卡或零钱结算，余额在对应资金账户核实）。', 'quiet'));
+          } else {
+            account.append(fields([
+              ['期初', `${amount(row.openingCents)} · ${balanceNames[row.openingStatus] ?? '待核实'}`],
+              ['本月变动', amount(row.changeCents)],
+              ['计算期末', amount(row.calculatedClosingCents)],
+              ['期末余额', `${amount(row.closingCents)} · ${statusLabel}`],
+              ['月结核对差额', amount(row.differenceCents)],
+            ], 'summary'));
+            const note = [row.statusNote, state.privacy ? '' : row.note].filter(Boolean).join(' ');
+            if (note) account.append(el('p', note, 'quiet'));
+          }
+          section.append(account);
+        });
+        view.append(section);
+      }
+    } else if (month.accounts.length) {
       view.append(el('h3', '账单涉及的账户'));
       month.accounts.forEach((name, index) => {
         const account = el('details', null, 'account-status');
@@ -642,8 +698,9 @@ function mount() {
   let planningTab = 'plan';
   function planning(month) {
     view.append(el('h2', '财务规划'));
+    view.append(el('p', '手机端为离线只读看板：预算、储蓄率、应急金、持仓与投研标的请在电脑桌面端（Finance.cmd personal）设置后重新同步。', 'quiet'));
     const controls = el('div', null, 'report-tabs');
-    for (const [key, label] of [['plan', '规划'], ['holdings', '持仓'], ['research', '投研']]) {
+    for (const [key, label] of [['plan', '规划'], ['holdings', '资产与持仓'], ['research', '投研']]) {
       const control = button(label, () => { planningTab = key; render(); view.querySelector('[aria-pressed="true"]')?.focus(); });
       control.setAttribute('aria-pressed', String(planningTab === key));
       controls.append(control);
@@ -659,7 +716,7 @@ function mount() {
     if (planningTab === 'holdings') {
       const visible = sections.slice(4);
       if (visible.length) renderSections(visible);
-      else view.append(el('p', '请重新导出账本以查看投资持仓。', 'quiet'));
+      else view.append(el('p', '请重新导出账本以查看资产与持仓。', 'quiet'));
       return;
     }
     if (month.planning) {
@@ -702,7 +759,9 @@ function mount() {
         fields: [pair.left, pair.right].map((side, sideIndex) => [`记录 ${sideIndex + 1}`, state.privacy ? '••••' :
           [side.date, side.sourceLabel, side.account, side.description, side.filename].filter(Boolean).join(' · ')]),
       }));
-      renderSections([{ title: '跨来源疑似重复', children: rows }]);
+      renderSections([{ title: '跨来源疑似重复',
+        note: '手机端为只读查看；请在电脑桌面端「月度报表 → 交易与凭证」点击「排除」或「确认是两笔独立交易」，保存后重新同步即可消除。',
+        children: rows }]);
     }
     const controls = el('div', null, 'filter');
     const filters = el('div', null, 'filter-row');
@@ -759,7 +818,7 @@ function mount() {
     const action = button(null, () => showDetail(row), 'row-action');
     const head = el('span', null, 'split');
     head.append(el('strong', row.description || type), el('span', amount(row.amountCents), 'figure'));
-    const marks = [row.manual ? '补录' : '', row.excluded ? '已排除' : row.phaseAction === 'edit' ? '已修正' : '',
+    const marks = [row.manual ? '补录' : '', row.referenceOnly ? '仅对账参考' : row.excluded ? '已排除' : row.phaseAction === 'edit' ? '已修正' : '',
       duplicateIds.has(row.id) ? '疑似重复' : ''];
     const sub = [row.date, row.account, row.toAccount, effectiveCategory(row), type, ...marks].filter(Boolean).join(' · ');
     action.append(head, el('small', sub));
@@ -771,7 +830,7 @@ function mount() {
   function drillPage() {
     const drill = state.drill;
     const backLabel = `返回${pageNames[drill.fromPage] ?? '上一页'}`;
-    view.append(el('h2', drill.label), button(backLabel, () => { state.closeDrill(); render(true); }));
+    view.append(el('h2', drill.label), button(backLabel, () => { const anchor = state.closeDrill(); render(false, anchor); }));
     for (const period of drill.periods) {
       const group = el('section', null, 'group drill-period');
       group.append(el('h3', period.month), el('p', coverageLabel(period), 'quiet'));
@@ -814,7 +873,7 @@ function mount() {
     detailContent.replaceChildren();
   }
 
-  function render(moveFocus = false) {
+  function render(moveFocus = false, restoreAnchor = null) {
     const ready = Boolean(state.snapshot);
     $('#locked').hidden = ready;
     $('#unlocked').hidden = !ready;
@@ -842,7 +901,17 @@ function mount() {
       else link.removeAttribute('aria-current');
     }
     ({ overview, categories, wallet, reports, planning, transactions })[state.page](state.current);
-    if (moveFocus) {
+    if (restoreAnchor) {
+      const target = restoreAnchor.key ? [...view.querySelectorAll('[data-anchor-key]')].find(node => node.dataset.anchorKey === restoreAnchor.key) : null;
+      if (target) {
+        const focusTarget = target.querySelector('summary, h4 button, h4') ?? target;
+        if (focusTarget === target) target.tabIndex = -1;
+        focusTarget.focus?.({ preventScroll: true });
+        target.scrollIntoView?.({ block: 'center', behavior: 'instant' });
+      } else if (Number.isFinite(restoreAnchor.scrollY)) {
+        window.scrollTo?.(0, restoreAnchor.scrollY);
+      }
+    } else if (moveFocus) {
       const heading = view.querySelector('h2');
       heading.tabIndex = -1;
       heading.focus();

@@ -1,8 +1,18 @@
 export const assetClassLabels = {
   cash: '活期现金', money_market: '货币基金 / 类现金', bank_deposit: '银行存款', fixed_income: '稳健固收',
-  equity: '权益投资', other_asset: '其他资产', credit_liability: '短期信用负债',
+  equity: '权益投资', foreign_currency: '外币资产', crypto: '虚拟货币', other_asset: '其他资产', credit_liability: '短期信用负债',
   loan_liability: '中长期负债', other_liability: '其他负债',
 };
+
+export function holdingQuoteFields(row, privacy = false) {
+  if (privacy) return ['平台或机构', '估值币种', '原币市值', '原币成本', '参考单价', '人民币折算汇率'].map(label => [label, '••••']);
+  const currency = row.currency ?? 'CNY';
+  return [...(row.platform ? [['平台或机构', row.platform]] : []), ['估值币种', currency],
+    ...(row.foreignMarketValue != null ? [['原币市值', `${row.foreignMarketValue} ${currency}`]] : []),
+    ...(row.foreignCost != null ? [['原币成本', `${row.foreignCost} ${currency}`]] : []),
+    ...(row.unitPrice != null ? [['参考单价', `${row.unitPrice} ${currency}`]] : []),
+    ...(row.fxRate != null ? [['人民币折算汇率', `1 ${currency} = ${row.fxRate} CNY`]] : [])];
+}
 
 export const researchMarkets = { cn_etf: 'A 股 / ETF', cn_fund: '场外基金', global_equity: '美股 / 港股', bond_cash: '固收 / 货基', other: '其他' };
 export const researchStatuses = { watching: '观察中', researching: '深入研究', holding: '已持有', paused: '暂缓', archived: '归档' };
@@ -169,12 +179,14 @@ export function planningSections(diagnostics, portfolio, { amount, ratio, privac
         ['偏离（百分点）', row.deviationRate == null ? '—' : privacy ? '••••' : (100 * row.deviationRate).toFixed(2)], ['参考调仓额', money(row.rebalanceCents)]],
     })) },
   ];
-  if (portfolio) sections.push({ title: '投资持仓', fields: [['总成本', money(portfolio.costCents)], ['总市值', money(portfolio.marketValueCents)],
+  if (portfolio) sections.push({ title: '资产与持仓', fields: [['总成本', money(portfolio.costCents)], ['总市值', money(portfolio.marketValueCents)],
     ['浮动盈亏', money(portfolio.profitCents)], ['收益率', ratio(portfolio.returnRate)], ['持仓占比合计', ratio(portfolio.weight)]],
   children: portfolio.holdings.map((row, index) => ({
     title: privacy ? `持仓 ${index + 1}` : [row.name, row.code].filter(Boolean).join(' · '),
     fields: [['资产大类', assetClassLabels[row.assetClass]], ['入表口径', row.includeInNetWorth ? '独立计入' : '仅统计持仓盈亏'],
-      ['估值日期', privacy ? '••••' : row.valuationDate], ['份额', privacy ? '••••' : row.units], ['成本', money(row.costCents)], ['市值', money(row.marketValueCents)],
+      ['估值日期', privacy ? '••••' : row.valuationDate], ...(privacy || row.units !== '0' || row.assetClass !== 'foreign_currency' ?
+        [['份额', privacy ? '••••' : row.units]] : []), ...holdingQuoteFields(row, privacy),
+      ['人民币成本', money(row.costCents)], ['人民币市值', money(row.marketValueCents)],
       ['浮动盈亏', money(row.profitCents)], ['收益率', ratio(row.returnRate)], ['持仓占比', ratio(row.weight)],
       ...(!privacy && row.account ? [['关联账户', row.account]] : [])],
     note: privacy ? '' : row.note,

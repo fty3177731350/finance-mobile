@@ -4,6 +4,8 @@
 // colours only with CSS classes: no style attributes, inline scripts or event attributes.
 // In privacy mode every chart returns the same data-independent placeholder.
 
+import { assetClassLabels } from './finance-views.js';
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const currency = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' });
 const defaultAmount = cents => cents == null ? '待核实' : currency.format(cents / 100);
@@ -427,7 +429,7 @@ export function bridgeWaterfall(bridge, { amount = defaultAmount, privacy = fals
 // ---------------------------------------------------------------------------
 // 4. Asset allocation: actual vs target share
 
-export function allocationChart(allocation, { privacy = false, labels = {} } = {}) {
+export function allocationChart(allocation, { privacy = false, labels = assetClassLabels } = {}) {
   const title = '资产配置：实际与目标';
   if (privacy) return maskedChart(title);
   const rows = (Array.isArray(allocation?.rows) ? allocation.rows : []).filter(row => finite(row?.actualRate) || finite(row?.targetRate));
@@ -441,12 +443,13 @@ export function allocationChart(allocation, { privacy = false, labels = {} } = {
       const target = finite(row.targetRate) ? clamp(row.targetRate, 0, 1) : null;
       const deviation = finite(row.deviationRate) ? row.deviationRate : target == null || !finite(row.actualRate) ? null : row.actualRate - target;
       const tone = deviation == null ? 'neutral' : Math.abs(deviation) < 0.05 ? 'good' : 'warn';
+      const label = labels[row.assetClass] ?? assetClassLabels[row.assetClass] ?? row.assetClass ?? `资产 ${index + 1}`;
       return h('li', { class: 'chart-row' },
-        h('div', { class: 'chart-row-head' }, h('span', { class: 'chart-row-name' }, labels[row.assetClass] ?? row.assetClass ?? `资产 ${index + 1}`),
+        h('div', { class: 'chart-row-head' }, h('span', { class: 'chart-row-name' }, label),
           h('span', { class: 'chart-row-value' }, `实际 ${pct(row.actualRate)}${target == null ? '' : ` · 目标 ${pct(target)}`}`)),
         track([h('rect', { class: `track-fill tone-${index % 6}`, x: 0, y: 1, width: round(actual * 100), height: 10, rx: 4 }),
           target == null ? null : line(target * 100, 0, target * 100, 12, 'track-target')],
-        `${labels[row.assetClass] ?? row.assetClass} 实际 ${pct(row.actualRate)}${target == null ? '' : `，目标 ${pct(target)}`}`, { height: 12 }),
+        `${label} 实际 ${pct(row.actualRate)}${target == null ? '' : `，目标 ${pct(target)}`}`, { height: 12 }),
         deviation == null ? null : h('p', { class: `chart-row-note tone-${tone}` }, `偏离 ${points(deviation)}`));
     })),
     legend: hasTarget ? [['allocation', '实际占比'], ['target', '目标占比刻度']] : [['allocation', '实际占比']],

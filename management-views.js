@@ -1,3 +1,5 @@
+import { assetClassLabels } from './finance-views.js';
+
 const sectionNames = { currentAssets: '流动资产', investmentAssets: '投资资产', otherAssets: '其他资产',
   shortTermLiabilities: '短期负债', longTermLiabilities: '长期负债', netWorth: '净资产' };
 const sourceNames = { manual: '人工核实', bank: '银行凭证', wallet: '钱包月结', ledger: '按后续流水推算', valuation: '持仓估值记录' };
@@ -41,6 +43,8 @@ export function balanceSections(balance, { amount, privacy = false }) {
       const { anchor, lastVerified } = p;
       return { title, fields: [['取值日期', p.asOfDate ?? '待核实'], ['核实状态', statusNames[p.status]],
         ['来源依据', sourceNames[p.source] ?? '待补余额依据'],
+        ...(p.assetClass ? [['资产大类', assetClassLabels[p.assetClass]]] : []),
+        ...(p.foreignMarketValue != null ? [['原币市值', `${p.foreignMarketValue} ${p.currency}`]] : []),
         ...(p.side === 'liability' ? [['到期日', p.maturityDate ?? '待补，暂按短期列示']] : []),
         ...(anchor ? [['余额依据', `${sourceNames[anchor.source]} · ${anchor.asOfDate} · ${amount(anchor.amountCents)}${anchor.basis === 'opening' ? '（次月期初）' : ''}`]] : []),
         ...(anchor?.filename ? [['凭证文件', anchor.filename]] : []),
@@ -88,9 +92,21 @@ export function cashStatementSections(statement, { amount, privacy = false }) {
   if (privacy) return masked;
   if (!statement) return [];
   const { sections, openingCents, calculatedClosingCents, verifiedClosingCents, differenceCents } = statement;
+  const channels = statement.channelAccounts?.join('、');
+  const note = `参与余额勾稽的现金账户：${statement.accounts.join('、') || '暂无'}。${channels ? `含现金支付渠道：${channels}。` : ''}`;
+  const trackedUnknownDirectionCount = statement.trackedUnknownDirectionCount ?? statement.unknownDirectionCount;
   const headings = ['活动', '现金流入', '现金流出', '净额'];
   const figures = row => [row.inflowCents, row.outflowCents, row.netCents].map(amount);
-  return [{ title: '个人管理口径现金流量表', note: `现金及现金等价物账户：${statement.accounts.join('、') || '暂无已纳入账户'}`,
+  const excludedReasons = {
+    non_cash: '不属于流动现金范围的资产账户。',
+    liability: '信用或负债账户（消费时不计入现金流出，还款时计入筹资活动）',
+  };
+  const excluded = (statement.excludedAccounts ?? []).map(row => ({
+    title: `${row.account} · ${row.count} 笔`,
+    fields: [['渠道/账户流入', amount(row.inflowCents)], ['渠道/账户流出', amount(row.outflowCents)]],
+    note: excludedReasons[row.reason] ?? '未纳入流动现金范围',
+  }));
+  return [{ title: '个人管理口径现金流量表', note,
     table: { headers: headings, rows: sections.map(row => [activityNames[row.key], ...figures(row)]) },
     fields: [['日常净现金流', amount(sections.find(row => row.key === 'daily')?.netCents)], ['现金总净变动', amount(statement.netCents)], ['期初可用现金', amount(openingCents)], ['推算期末可用现金', amount(calculatedClosingCents)],
       ['独立核实的期末现金', amount(verifiedClosingCents)], ['勾稽差额（核实减推算）', amount(differenceCents)]],
@@ -100,11 +116,12 @@ export function cashStatementSections(statement, { amount, privacy = false }) {
       children: item.rows.map(row => ({ title: `${row.date} · ${[row.account, row.toAccount].filter(Boolean).join(' → ')}`,
         fields: [[row.amountCents == null ? '方向待核金额' : item.key === 'internal' ? '单边金额' : '现金变动', amount(row.grossCents ?? row.amountCents)]],
         note: [row.category, row.description].filter(Boolean).join(' · ') })),
-    })) })), ...(statement.openingMissingAccounts.length || statement.openingEstimatedAccounts.length || statement.closingUnverifiedAccounts.length || statement.unknownDirectionCount ?
+    })) })), ...(excluded.length ? [{ title: '未纳入现金范围的流水（非现金/负债）', children: excluded }] : []),
+    ...(statement.openingMissingAccounts.length || statement.openingEstimatedAccounts.length || statement.closingUnverifiedAccounts.length || trackedUnknownDirectionCount ?
       [{ title: '勾稽待核', fields: [['缺期初余额', statement.openingMissingAccounts.join('、') || '无'],
         ['期初余额为推算', statement.openingEstimatedAccounts.join('、') || '无'],
         ['缺独立期末依据', statement.closingUnverifiedAccounts.join('、') || '无'],
-        ['方向待核流水（未计入推算）', `${statement.unknownDirectionCount} 笔`]] }] : [])] }];
+        ['方向待核流水（未计入推算）', `${trackedUnknownDirectionCount} 笔`]] }] : [])] }];
 }
 
 export function healthSections(health, { amount, privacy = false }) {
@@ -139,7 +156,8 @@ export function varianceSections(report, { amount, privacy = false }) {
   return [{ title: '计划与实际偏差', table: { headers: ['项目', '计划', '实际已入账', '偏差（实际减计划）'],
     rows: [['inflowCents', '流入'], ['outflowCents', '流出'], ['netCents', '净额']]
       .map(([key, label]) => [label, ...[planned[key], actual[key], variance[key]].map(amount)]) },
-  note: report.cashAccountCount ? '实际额采用现金范围内已知方向的外部收付，包含投资和筹资。偏差提示基于入账记录与计划对比。' : '暂无已纳入的现金账户，实际收付覆盖待确认。',
+  note: report.cashAccountCount ? '实际额沿用现金流量表中方向已知的收付，覆盖现金账户和现金支付渠道，包含投资与筹资。' :
+    '暂无纳入统计的现金账户或支付渠道，实际收付覆盖待确认。',
   children: [{ title: '偏差提示', fields: hints.length ? hints.map(({ direction, kind, monthCandidates }) =>
     [direction === 'income' ? '流入' : '流出', [hintNames[kind], ...monthCandidates].join(' · ')]) : [['偏差', '已入账净额与计划一致']],
     ...(report.unknownDirectionCount ? { note: `${report.unknownDirectionCount} 笔方向待核，暂未进入实际额。` } : {}) },
