@@ -170,6 +170,8 @@ button:disabled, select:disabled { cursor: default; opacity: .48; }
 .masthead-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .brand { display: flex; align-items: center; gap: 10px; }
 .brand img { border-radius: 9px; box-shadow: 0 1px 4px rgb(0 0 0 / 14%); }
+.masthead-actions { display: flex; align-items: center; gap: 8px; }
+.check-update { font-size: .8rem; white-space: nowrap; }
 .theme-toggle { min-height: 34px; padding: 4px 11px; border-radius: 999px; font-size: .8rem; color: var(--quiet); background: var(--surface); border: 1px solid var(--line); }
 .status-bar { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 5px; }
 .status { color: var(--quiet); font-size: .76rem; }

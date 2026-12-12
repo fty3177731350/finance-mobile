@@ -163,11 +163,156 @@ export function mobileForecast(month, items, privacy) {
   return forecastView(month.planning.forecast, items, { privacy, amount: value => displayAmount(value, privacy) });
 }
 
+const updateInterval = 30_000;
+const updateFailed = '检查更新失败，请稍后重试';
+
+export function mountMobileUpdates({ button, status, state, passphraseInput, isUnlocking }, { window, document, navigator } = globalThis) {
+  const serviceWorker = navigator.serviceWorker;
+  let controller = serviceWorker?.controller;
+  const hadController = Boolean(controller);
+  let registration;
+  let check;
+  let lastCheck = -Infinity;
+  let updateReady = false;
+  let reloading = false;
+
+  function showOfflineStatus() {
+    if (updateReady || check?.manual) return;
+    status.textContent = serviceWorker?.controller ? (navigator.onLine ? '离线文件已就绪' : '离线使用中') :
+      '离线文件尚未就绪';
+  }
+
+  function reload(automatic = false) {
+    if (reloading) return;
+    const key = `pfa_mobile_sw_reload:${controller.scriptURL}`;
+    try {
+      const now = Date.now();
+      const lastReload = window.sessionStorage.getItem(key);
+      if (automatic && lastReload !== null && now - Number(lastReload) < updateInterval) return;
+      window.sessionStorage.setItem(key, String(now));
+    } catch {
+      if (automatic) return;
+    }
+    reloading = true;
+    window.location.reload();
+  }
+
+  function finishCheck(message) {
+    if (!check) return;
+    const { manual, worker, timer } = check;
+    check = null;
+    window.clearTimeout(timer);
+    worker?.removeEventListener('statechange', onWorkerStateChange);
+    if (!manual || updateReady) return;
+    button.disabled = false;
+    if (message) status.textContent = message;
+  }
+
+  function onControllerChange() {
+    const next = serviceWorker.controller;
+    if (!next || next === controller) return;
+    const replacing = Boolean(controller);
+    controller = next;
+    if (replacing) {
+      updateReady = true;
+      button.textContent = '更新版本';
+      button.disabled = false;
+      status.textContent = '发现新版，点击更新';
+      if (!state.snapshot && !isUnlocking() && !passphraseInput.value) reload(true);
+    }
+    finishCheck();
+    showOfflineStatus();
+  }
+
+  function onWorkerStateChange() {
+    const worker = check?.worker;
+    if (!worker) return;
+    if (worker.state === 'redundant') {
+      finishCheck(updateFailed);
+    } else if (worker.state === 'installed' && registration.waiting === worker && check.requestedActivation !== worker) {
+      check.requestedActivation = worker;
+      try { worker.postMessage({ type: 'SKIP_WAITING' }); } catch { finishCheck(updateFailed); }
+    } else if (worker.state === 'activated') {
+      onControllerChange();
+    }
+  }
+
+  function watchUpdate() {
+    if (!check) return;
+    const worker = registration.installing ?? registration.waiting ?? (registration.active !== check.active ? registration.active : null);
+    if (worker && worker !== controller && worker !== check.worker) {
+      check.worker?.removeEventListener('statechange', onWorkerStateChange);
+      check.worker = worker;
+      worker.addEventListener('statechange', onWorkerStateChange);
+    }
+    onWorkerStateChange();
+  }
+
+  async function checkForUpdate(manual = false) {
+    if (reloading) return;
+    if (updateReady) {
+      if (manual) reload();
+      return;
+    }
+    if (!navigator.onLine || !registration) {
+      if (manual) status.textContent = !navigator.onLine ? '当前离线，联网后可检查更新' :
+        serviceWorker ? '离线更新未就绪，请稍后重试' : '当前环境不支持离线更新';
+      return;
+    }
+    if (manual) {
+      button.disabled = true;
+      status.textContent = '正在检查更新…';
+    }
+    if (check) {
+      if (manual) check.manual = true;
+      return;
+    }
+    const now = Date.now();
+    if (!manual && now - lastCheck < updateInterval) return;
+    lastCheck = now;
+
+    const attempt = { manual, active: registration.active, timer: window.setTimeout(() => finishCheck(updateFailed), 60_000) };
+    check = attempt;
+    try {
+      const updated = registration.update();
+      watchUpdate();
+      await updated;
+    } catch {
+      if (check === attempt) finishCheck(updateFailed);
+      return;
+    }
+    if (check !== attempt) return;
+    onControllerChange();
+    watchUpdate();
+    if (check === attempt && !attempt.worker) finishCheck('已是最新版本');
+  }
+
+  button.addEventListener('click', () => checkForUpdate(true));
+  window.addEventListener('online', showOfflineStatus);
+  window.addEventListener('offline', showOfflineStatus);
+  if (!serviceWorker) return showOfflineStatus();
+
+  serviceWorker.addEventListener('controllerchange', onControllerChange);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') checkForUpdate();
+  });
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) checkForUpdate();
+  });
+  return serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(result => {
+    registration = result;
+    registration.addEventListener('updatefound', watchUpdate);
+    showOfflineStatus();
+    if (hadController && document.visibilityState === 'visible') checkForUpdate();
+  }, showOfflineStatus);
+}
+
 function mount() {
   const $ = selector => document.querySelector(selector);
   const state = createVaultState();
   const view = $('#view');
   const vaultForm = $('#unlock');
+  const passphraseInput = $('#passphrase');
   const feedback = $('#unlock-feedback');
   const detail = $('#detail');
   const detailContent = $('#detail-content');
@@ -928,10 +1073,9 @@ function mount() {
   vaultForm.addEventListener('submit', async event => {
     event.preventDefault();
     if (busy) return;
-    const input = $('#passphrase');
     const submit = vaultForm.querySelector('button');
-    const secret = input.value;
-    input.value = '';
+    const secret = passphraseInput.value;
+    passphraseInput.value = '';
     if (!globalThis.crypto?.subtle) { feedback.textContent = '请通过 HTTPS 或本机预览打开手机站。'; return; }
     busy = true;
     submit.disabled = true;
@@ -942,7 +1086,7 @@ function mount() {
       render(true);
     } catch {
       feedback.textContent = '无法解锁。请检查口令，或重新获取完整的手机站发布包。';
-      input.focus();
+      passphraseInput.focus();
     } finally {
       busy = false;
       submit.disabled = false;
@@ -950,7 +1094,7 @@ function mount() {
   });
   monthPicker.addEventListener('change', () => { clearDetail(); expanded.clear(); asOfDate = undefined; state.setMonth(monthPicker.value); render(); });
   $('#privacy').addEventListener('click', () => { clearDetail(); state.setPrivacy(!state.privacy); render(); });
-  $('#lock').addEventListener('click', () => { lock(); $('#passphrase').focus(); });
+  $('#lock').addEventListener('click', () => { lock(); passphraseInput.focus(); });
   function lock() {
     state.lock();
     asOfDate = undefined;
@@ -988,17 +1132,7 @@ function mount() {
     });
   }
 
-  const offline = $('#offline');
-  function offlineStatus() {
-    offline.textContent = navigator.serviceWorker?.controller ? (navigator.onLine ? '离线文件已就绪' : '离线使用中') :
-      '离线文件尚未就绪';
-  }
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.addEventListener('controllerchange', offlineStatus);
-    navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(offlineStatus, offlineStatus);
-  } else offlineStatus();
-  window.addEventListener('online', offlineStatus);
-  window.addEventListener('offline', offlineStatus);
+  mountMobileUpdates({ button: $('#check-update'), status: $('#offline'), state, passphraseInput, isUnlocking: () => busy });
 }
 
 if (typeof document !== 'undefined') mount();
