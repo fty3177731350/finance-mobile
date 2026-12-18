@@ -6,8 +6,8 @@
   <meta name="page-type" content="software">
   <meta name="site-kind" content="software">
   <meta name="description" content="用口令解锁账本快照，离线查看月度收支。">
-  <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#000" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#04070b" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#04070b" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="随身账本">
@@ -20,11 +20,11 @@
   <link rel="stylesheet" href="./mobile.css">
   <script type="module" src="./app.js"></script>
 </head>
-<body>
+<body class="mobile-app">
   <header class="masthead">
     <a class="skip control" href="#main">跳到内容</a>
     <div class="wrap masthead-row">
-      <div class="brand"><img src="./icon-180.png" alt="" width="34" height="34"><h1>随身账本</h1></div>
+      <div class="brand"><span class="brand-symbol" aria-hidden="true"><i></i></span><h1>随身账本</h1></div>
       <div class="masthead-actions">
         <button class="control check-update" id="check-update" type="button">检查更新</button>
         <button class="control theme-toggle" id="theme-toggle" type="button" aria-label="切换外观模式">自动</button>
@@ -37,7 +37,7 @@
   </header>
   <main class="wrap" id="main" tabindex="-1">
     <section id="locked" class="unlock-card" aria-labelledby="unlock-heading">
-      <div class="unlock-mark" aria-hidden="true"><img src="./icon-180.png" alt="" width="56" height="56"></div>
+      <div class="unlock-mark" aria-hidden="true"><span class="brand-symbol"><i></i></span></div>
       <h2 id="unlock-heading">解锁随身账本</h2>
       <p class="quiet unlock-sub">数据已使用个人口令在本地加密。输入口令后离线浏览，支持 iOS 密码与 Face ID 自动填充。</p>
       <form id="unlock" method="post">

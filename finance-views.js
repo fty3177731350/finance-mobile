@@ -138,7 +138,7 @@ export function researchSections(snapshot, { amount, privacy = false }) {
     }) }] : []),
     ...(run ? [{ title: '最新 Colab 批次', fields: [['批次日期', privacy ? '••••' : run.runDate], ['数据来源', privacy ? '••••' : run.dataSource]],
       note: privacy ? '' : run.note, children: researchRunSections(run, privacy) }] : []),
-    { title: '投研标的', children: snapshot.items.map((row, index) => ({
+    { title: '研究标的', children: snapshot.items.map((row, index) => ({
       title: privacy ? `标的 ${index + 1}` : `${row.name} · ${row.symbol}`,
       fields: researchItemFields(row, privacy),
       children: [
@@ -147,7 +147,7 @@ export function researchSections(snapshot, { amount, privacy = false }) {
         ...(row.referenceValuation ? [{ title: '参考估值', fields: researchReferenceFields(row, amount, privacy) }] : []),
         ...row.notes.map(note => noteSection(note)),
       ],
-    })), note: snapshot.items.length ? '' : '暂无投研标的。' },
+    })), note: snapshot.items.length ? '' : '暂无研究标的。' },
   ];
 }
 
@@ -192,4 +192,96 @@ export function planningSections(diagnostics, portfolio, { amount, ratio, privac
     note: privacy ? '' : row.note,
   })) });
   return sections;
+}
+
+// The category chart, list and statement links all resolve against the same
+// effective, selected-month rows. Use the posted date even after a revision.
+export function transactionMoment(row) {
+  const clock = /(?:^|[T\s])([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?/u.exec(row.time ?? '');
+  return clock ? `${row.date} ${clock[1].padStart(2, '0')}:${clock[2]}${clock[3] ? ':' + clock[3] : ''}` : row.date;
+}
+
+export function chronological(rows) {
+  return [...rows].sort((a, b) => transactionMoment(a).localeCompare(transactionMoment(b)) || a.id - b.id);
+}
+
+const effectiveEntries = data => (data.transactions ?? []).filter(row => !row.excluded && !row.referenceOnly &&
+  row.kind !== 'transfer' && row.date?.slice(0, 7) === data.month);
+const primaryName = row => row.categoryParent || row.category?.split('/')[0].trim() || '未分类';
+
+export function primaryCategories(data, type = 'expense') {
+  const groups = new Map();
+  for (const row of effectiveEntries(data)) {
+    if ((row.amountCents < 0) !== (type === 'expense')) continue;
+    const name = primaryName(row);
+    if (!groups.has(name)) groups.set(name, { name, amountCents: 0, count: 0, transactionIds: [] });
+    const item = groups.get(name);
+    item.amountCents += Math.abs(row.amountCents);
+    item.count++;
+    item.transactionIds.push(row.id);
+  }
+  const total = [...groups.values()].reduce((sum, item) => sum + item.amountCents, 0);
+  return [...groups.values()].sort((a, b) => b.amountCents - a.amountCents || a.name.localeCompare(b.name, 'zh-CN'))
+    .map(item => ({ ...item, [type + 'Cents']: item.amountCents, share: total ? item.amountCents / total : null,
+      avgCents: Math.round(item.amountCents / item.count) }));
+}
+
+export const traitLabels = { essential: '刚性必要', discretionary: '弹性可选', unclassified: '属性待补' };
+
+export function selectedTransactions(data, selection, privacy = false) {
+  if (privacy) return null;
+  const [kind, key] = selection.split(':');
+  const impact = data.reports?.lifeImpact;
+  const entries = effectiveEntries(data);
+  let target;
+  if (kind === 'expense' || kind === 'income') target = primaryCategories(data, kind)[Number(key)];
+  if (kind === 'cluster') target = impact?.clusters.find(item => item.key === key);
+  if (kind === 'trait') target = impact?.stats.traits.find(item => item.key === key);
+  if (kind === 'day' && key === 'focus') {
+    const day = impact?.stats.daily?.focus;
+    if (day) target = { label: day.date + ' · 当日支出', transactionIds: day.transactionIds };
+  }
+  if (kind === 'peak') target = { label: '本月最大单笔', transactionIds: [impact?.stats.peakId] };
+  if (kind === 'channel') {
+    const account = data.reports?.income.accounts[Number(key)]?.name;
+    target = { name: account, transactionIds: entries.filter(row => row.account === account).map(row => row.id) };
+  }
+  if (!target) return null;
+  const ids = new Set(target.transactionIds);
+  const rows = chronological(entries.filter(row => ids.has(row.id)));
+  if (!rows.length) return null;
+  return { label: target.name ?? target.label ?? traitLabels[key], rows };
+}
+
+export function coreAssets(data, latestPortfolio, privacy = false) {
+  if (privacy) return null;
+  const balance = data.reports?.balance ?? {};
+  const portfolio = data.portfolio ?? data.reports?.portfolio;
+  const visible = source => (source?.holdings ?? []).filter(item => !item.archivedAt && !item.walletBalance);
+  const selected = visible(portfolio);
+  const holdings = selected.length ? selected : visible(latestPortfolio);
+  const fallback = !selected.length && holdings.length > 0;
+  const banks = (balance.assets ?? []).filter(item => item.assetClass === 'bank_deposit' && item.balanceRole === 'tracked');
+  const liabilities = (balance.liabilities ?? []).filter(item => item.balanceRole !== 'channel_only');
+  const groups = [
+    { key: 'bank', label: '银行卡与银行理财', kinds: ['money_market', 'fixed_income', 'equity', 'other_asset'], rows: banks.map(row =>
+      ({ name: row.account, status: row.closingStatus, cents: row.closingCents, included: row.closingStatus === 'verified' })) },
+    { key: 'foreign', label: '虚拟 Visa 卡与外币资产', kinds: ['foreign_currency'], rows: [] },
+    { key: 'crypto', label: '虚拟货币', kinds: ['crypto'], rows: [] },
+  ];
+  for (const item of holdings) {
+    const group = groups.find(row => row.kinds.includes(item.assetClass));
+    if (!group) continue;
+    group.rows.push({ name: item.name, platform: item.platform, status: 'valued', cents: item.marketValueCents,
+      included: item.includeInNetWorth !== false, date: item.valuationDate,
+      native: item.foreignMarketValue != null && item.currency && item.currency !== 'CNY' ?
+        `${item.foreignMarketValue} ${item.currency}` : null, profitCents: item.profitCents, returnRate: item.returnRate });
+  }
+  for (const group of groups) {
+    const included = group.rows.filter(row => row.included && Number.isFinite(row.cents));
+    group.cents = included.length ? included.reduce((sum, row) => sum + row.cents, 0) : null;
+  }
+  return { groups: groups.filter(group => group.rows.length), liabilities,
+    totalCents: groups.some(group => group.cents != null) ? groups.reduce((sum, group) => sum + (group.cents ?? 0), 0) : null,
+    fallbackDate: fallback ? holdings.map(row => row.valuationDate).filter(Boolean).sort().at(-1) ?? latestPortfolio.valuationDate : null };
 }

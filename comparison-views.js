@@ -57,16 +57,21 @@ export function comparisonDrill(label, periods) {
 export function comparisonView(comparison, basis, selectedMetric, privacy) {
   if (!comparison || privacy) return null;
   const { throughMonth, previousMonth, months } = comparison;
-  const periods = [throughMonth, previousMonth];
+  const baseline = comparison.isBaseline ?? (months.find(item => item.month === previousMonth)?.status === 'missing' &&
+    !months.some(item => item.month < throughMonth && item.status !== 'missing'));
+  const periods = baseline || !previousMonth ? [throughMonth] : [throughMonth, previousMonth];
   const rows = comparison.modes[basis]?.rows ?? [];
   function project(row) {
     const spending = row.kind === 'expense' || row.kind === 'tag';
     const metric = row.kind === 'ratio' ? 'share' : spending ? selectedMetric : 'amountCents';
     const cells = periods.map(month => row.cells[month]);
     const [current] = cells;
-    const { change } = row;
-    const value = (cell, selected) => row.kind === 'ratio' && cell?.share == null && cell?.value != null ?
-      metricValue({ ...cell, share: cell.value }, selected) : metricValue(cell, selected);
+    const change = baseline ? null : row.change;
+    const value = (cell, selected) => {
+      const text = row.kind === 'ratio' && cell?.share == null && cell?.value != null ?
+        metricValue({ ...cell, share: cell.value }, selected) : metricValue(cell, selected);
+      return baseline && text === '缺资料' ? '—' : text;
+    };
     const paired = [change?.current, change?.previous].map((cell, index) => cell ?? cells[index]);
     const changes = row.kind === 'ratio' && change ? { ...change, current: paired[0], previous: paired[1],
       share: change.share ?? change.value } : change;
@@ -79,24 +84,24 @@ export function comparisonView(comparison, basis, selectedMetric, privacy) {
     const average = row.kind === 'ratio' ? row.average3?.share ?? row.average3?.value : row.average3?.[metric];
     return {
       key: row.key, label: row.label, kind: row.kind,
-      summary: spending ? [metricValue(current, 'amountCents'), metricValue(current, 'count'),
-        metricValue(current, 'share')].filter((part, index) => index === 0 || (part !== '—' && part !== '缺资料')).join(' · ') : value(current, metric),
+      summary: spending ? [value(current, 'amountCents'), value(current, 'count'),
+        value(current, 'share')].filter((part, index) => index === 0 || (part !== '—' && part !== '缺资料')).join(' · ') : value(current, metric),
       cells: cells.map((cell, index) => ({ value: value(cell, metric), duplicates: cell?.duplicateCount ?? 0,
         coverage: cell?.status === 'partial' ? coverageLabel(cell) : '',
         label: periods[index], drill: comparisonDrill(row.label, [[periods[index], cell]]) })),
-      delta: {
+      delta: baseline ? null : {
         value: deltaValue(changes, metric), duplicates: paired.some(cell => cell?.duplicateCount > 0),
         drill: comparisonDrill(row.label, periods.map((month, index) => [month, paired[index]])),
       },
       sameDays: change?.sameDays ?? null,
       comparisonNote: [change?.sampleOnly && '按可见流水', change?.sameAccountScope === false && '账户范围不同'].filter(Boolean).join(' · '),
-      qty, effects, average: average == null ? '' :
+      qty, effects, average: baseline || average == null ? '' :
         `${row.average3.method === 'ending' ? '窗口期末值' : '近 3 个月均值'} ${comparisonValue(average, metric)}`,
       children: (row.children ?? []).map(project),
     };
   }
   return {
-    periods: periods.map(month => ({ month, coverage: coverageLabel(months.find(item => item.month === month)) })),
+    baseline, periods: periods.map(month => ({ month, coverage: baseline ? '首月基准记录' : coverageLabel(months.find(item => item.month === month)) })),
     rows: rows.map(project),
   };
 }

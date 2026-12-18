@@ -1,15 +1,16 @@
 import { decryptVault, MODES } from './vault.js';
-import { assetClassLabels, forecastView, planningSections, researchSections, trendTable } from './finance-views.js';
-import { comparisonBases, comparisonDrill, comparisonMetrics, comparisonValue, comparisonView, coverageLabel } from './comparison-views.js';
-import { asOfAtDate, balanceSections, bridgeSections, cashStatementSections, healthSections, transferFields, varianceSections } from './management-views.js';
-import { allocationChart, bridgeWaterfall, budgetChart, categoryShareChart, chartElement, forecastChart, healthCard, netWorthChart, spendingStructureChart, trendChart } from './charts.js';
+import { assetClassLabels, chronological, forecastView, planningSections, researchSections, selectedTransactions, transactionMoment } from './finance-views.js';
+import { comparisonDrill, coverageLabel } from './comparison-views.js';
+import { asOfAtDate, balanceSections, bridgeSections, cashStatementSections, statementTone, transferFields } from './management-views.js';
+import { bridgeWaterfall, cashFlowPanel, categoryPanel, chartElement, coreAssetsPanel, impactPanel, impactTeaser, incomePanel,
+  monthHero, monthlyChange, netWorthChart, overviewStrip, personalPlanPanel, signalIcon, transactionLine, trendChart, walletPanel } from './charts.js';
 
 const money = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' });
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 const typeNames = { all: '全部类型', expense: '支出', income: '收入', transfer: '转账' };
 const statusNames = { pending: '待核实', confirmed: '已核对并保留原账', corrected: '已修正' };
 const balanceNames = { verified: '已核实', estimated: '推算', unverified: '待核实' };
-const reportNames = { income: '收支报告', balance: '资产负债表', cashFlow: '现金流分析', management: '健康与计划偏差' };
+const reportNames = { income: '收支报告', balance: '资产负债', cashFlow: '现金流', impact: '消费风铃' };
 const pageNames = { overview: '概览', categories: '分类', wallet: '月结', reports: '月度报表', planning: '规划', transactions: '明细' };
 const revisionNames = { edit: '修正', exclude: '排除', undo: '撤销', delete: '删除' };
 const sourceNames = { manual: '手工补录', bank: '银行 PDF', wechat: '微信支付 PDF' };
@@ -78,7 +79,7 @@ export function createVaultState(decrypt = decryptVault) {
 export function detailFields(row, privacy) {
   const amount = value => displayAmount(value, privacy);
   const fields = [['类型', typeNames[txType(row)]], ['金额', amount(row.amountCents)]];
-  if (!privacy) fields.push(['日期', row.time || row.date], ['账户', row.account], ['转入账户', row.toAccount],
+  if (!privacy) fields.push(['日期', transactionMoment(row)], ['账户', row.account], ['转入账户', row.toAccount],
     ['最终分类', effectiveCategory(row)], ['归类依据', classificationNames[row.classificationBasis]],
     ['原始分类', row.classificationBasis ? row.originalCategory || '未填写' : row.originalCategory],
     ['项目标签', row.tags?.join('、')],
@@ -100,6 +101,7 @@ export function sourceFields(source, privacy) {
 }
 
 export function reportSections(reports, tab, privacy) {
+  if (privacy) return [{ title: '账本内容已遮罩', fields: [['金额', '¥••••']] }];
   const amount = cents => displayAmount(cents, privacy);
   const ratio = value => displayRatio(value, privacy);
   const account = (label, index) => privacy ? `账户 ${index + 1}` : label;
@@ -331,7 +333,6 @@ function mount() {
   const detailContent = $('#detail-content');
   const monthPicker = $('#month');
   const nav = $('#nav');
-  const expanded = new Set();
   let asOfDate;
 
   function el(tag, label, className) {
@@ -352,7 +353,8 @@ function mount() {
     const list = el('dl', null, className);
     for (const [title, value] of entries) {
       const pair = el('div');
-      pair.append(el('dt', title), el('dd', value));
+      const tone = statementTone(title, value);
+      pair.append(el('dt', title), el('dd', value, tone + (title === '金额' ? ' figure' : '')));
       list.append(pair);
     }
     return list;
@@ -363,7 +365,7 @@ function mount() {
 
   function table({ headers, rows }) {
     const wrapper = el('div', null, 'table-scroll');
-    const grid = el('table');
+    const grid = el('table', null, headers[0] === '活动' ? 'cash-statement' : headers.length === 2 ? 'point-totals' : '');
     const head = el('thead');
     const scope = el('tr');
     for (const label of headers) {
@@ -375,7 +377,7 @@ function mount() {
     const body = el('tbody');
     for (const row of rows) {
       const line = el('tr');
-      for (const value of row) line.append(el('td', value));
+      row.forEach((value, index) => line.append(el('td', value, index ? statementTone(headers[index] + row[0], value) : '')));
       body.append(line);
     }
     grid.append(head, body);
@@ -388,39 +390,28 @@ function mount() {
   }
 
   function overview(month) {
-    const { summary } = month;
-    view.append(el('h2', '本月概览'));
-    if (month.comparison) {
-      renderComparison(month, 'overview');
-    } else {
-      const hero = el('div', null, 'net');
-      hero.append(fields([['本月收支结余', amount(summary.netCents)]]));
-      view.append(hero, fields([['收入', amount(summary.incomeCents)], ['支出', amount(summary.expenseCents)],
-        ['日常净现金流', amount(month.reports?.cashFlow?.dailyNetCashFlowCents ?? month.reports?.cashFlow?.netCents)],
-        ['收支笔数', `${summary.recordCount} 笔`]], 'summary'));
-    }
-    if (month.reports?.management?.health) {
-      appendChart(healthCard(month.reports.management.health, { privacy: state.privacy }));
-    }
-    const trendsList = state.snapshot.trends ?? [];
-    if (trendsList.length && !state.privacy) {
+    const report = month.reports ?? {};
+    const summary = month.summary;
+    const checklist = month.closeChecklist ?? report.closeChecklist;
+    view.append(el('h2', '本月概览', 'sr-only'));
+    appendChart(monthHero({ ...report, income: report.income ?? summary }, { amount, status: checklist?.status }));
+    appendChart(overviewStrip(report, { amount }));
+    appendChart(impactTeaser(report.lifeImpact));
+    appendChart(monthlyChange(month.comparison, { amount }));
+    const trends = (state.snapshot.trends ?? []).filter(row => row.month <= month.month);
+    if (trends.length > 1) {
       const box = el('details', null, 'group');
-      box.append(el('summary', '多月收支与净资产趋势'));
-      appendChart(trendChart(trendsList, { amount, privacy: state.privacy, limit: 6 }), box);
-      appendChart(netWorthChart(trendsList, { amount, privacy: state.privacy, limit: 6 }), box);
+      box.append(el('summary', '收支与净资产趋势'));
+      appendChart(trendChart(trends, { amount, limit: 6 }), box);
+      appendChart(netWorthChart(trends, { amount, limit: 6 }), box);
       view.append(box);
     }
-    const checklist = month.closeChecklist ?? month.reports?.closeChecklist;
     if (checklist) {
-      const status = { balanced: '已对平', pending: '有待办', empty: '待补资料' };
-      const card = el('section', null, 'group');
-      card.append(el('h3', `本月还差什么 · ${status[checklist.status]}`));
-      if (!state.privacy) {
-        card.append(el('p', checklist.nextAction, 'quiet'));
-        const hints = el('ul', null, 'notes');
-        for (const row of checklist.groups) hints.append(el('li', `${row.parentGroup} · ${row.nextAction}`));
-        card.append(hints);
-      }
+      const card = el('details', null, 'group');
+      card.append(el('summary', '月结清单'), el('p', checklist.nextAction, 'quiet'));
+      const hints = el('ul', null, 'notes');
+      for (const row of checklist.groups) hints.append(el('li', `${row.parentGroup} · ${row.nextAction}`));
+      card.append(hints);
       if (checklist.crossSourceDuplicateCount) card.append(button(
         `查看 ${checklist.crossSourceDuplicateCount} 对跨来源疑似重复`, () => {
           state.clearFilters();
@@ -429,305 +420,91 @@ function mount() {
         }));
       view.append(card);
     }
-    const transfers = transferFields(summary.transfers ?? month.reports?.cashFlow?.transfers, { amount, privacy: state.privacy });
-    if (transfers.length) {
+    const transfers = transferFields(summary.transfers ?? report.cashFlow?.transfers, { amount });
+    if (transfers.length || month.unverified?.length) {
       const box = el('details', null, 'group');
-      box.append(el('summary', '账户间划转'), fields(transfers, 'summary'));
+      box.append(el('summary', '划转与核对提示'));
+      if (transfers.length) box.append(fields(transfers, 'summary'));
+      const reminders = el('ul', null, 'notes');
+      for (const text of month.unverified ?? []) reminders.append(el('li', text));
+      box.append(reminders);
       view.append(box);
-    }
-    const reminders = el('ul', null, 'notes');
-    if (state.privacy) {
-      if (summary.pendingCount) reminders.append(el('li', `有 ${summary.pendingCount} 项差异待核对`));
-      reminders.append(el('li', '详细核对提示已隐藏'));
-    } else {
-      for (const note of month.unverified) reminders.append(el('li', note));
-    }
-    if (reminders.childNodes.length) {
-      const box = el('details', null, 'group');
-      box.append(el('summary', '核对提示'), reminders);
-      view.append(box);
-    }
-    if (month.comparison) return;
-    const trends = trendTable(state.snapshot.trends, { amount, privacy: state.privacy, ratio: value => displayRatio(value, state.privacy) });
-    if (trends.rows.length) {
-      const section = el('details', null, 'group');
-      section.append(el('summary', '多月趋势明细表'), table(trends));
-      view.append(section);
     }
   }
 
+  function switcher(choices, active, onSelect, label, icons = false) {
+    const controls = el('div', null, icons ? 'report-tabs' : 'segment-tabs');
+    controls.setAttribute('role', 'group');
+    controls.setAttribute('aria-label', label);
+    for (const [key, caption] of Object.entries(choices)) {
+      const control = button(null, () => {
+        onSelect(key);
+        render();
+        view.querySelector(`[data-tab="${key}"]`)?.focus({ preventScroll: true });
+      });
+      control.dataset.tab = key;
+      control.setAttribute('aria-pressed', String(key === active));
+      if (icons) appendChart(signalIcon(key), control);
+      control.append(el('span', caption));
+      controls.append(control);
+    }
+    view.append(controls);
+  }
+
+  let categoryType = 'expense';
   function categories(month) {
     view.append(el('h2', '收支分类'));
-    const hasGeneric = !state.privacy && month.transactions.some(row => !row.excluded && row.kind !== 'transfer' &&
-      row.amountCents < 0 && row.classificationBasis === 'original' && !row.categoryChild);
-    if (hasGeneric) {
-      view.append(el('p', '含银行或支付渠道原账笼统分类，可在电脑桌面端（Finance.cmd personal）的「月度报表 → 待归类商户」按商户一键归入蜜蜂分类后重新同步。', 'quiet'));
+    switcher({ expense: '支出去向', income: '收入来源' }, categoryType, key => { categoryType = key; }, '收支方向');
+    appendChart(categoryPanel(month, { amount, type: categoryType }));
+    if (categoryType === 'expense' && month.transactions.some(row => !row.excluded && row.kind !== 'transfer' &&
+        row.amountCents < 0 && row.classificationBasis === 'original' && !row.categoryChild)) {
+      view.append(el('p', '分类过宽时，可在电脑端「月度报表 → 待归类商户」调整后重新同步。', 'quiet'));
     }
-    if (!state.privacy && month.reports?.income?.categoryHierarchy?.length) {
-      appendChart(categoryShareChart(month.reports.income.categoryHierarchy, { amount, privacy: state.privacy, title: '一级支出大类占比' }));
-    }
-    if (month.comparison) { renderComparison(month, 'categories'); return; }
-    for (const type of ['expense', 'income']) {
-      const section = el('section', null, 'group');
-      const list = el('ul', null, 'rows');
-      const sum = month.summary[`${type}Cents`];
-      const ranked = month.categories.map((category, index) => ({ index, category,
-        cents: category[`${type}Cents`], count: category[`${type}Count`] }))
-        .filter(item => item.count).sort((a, b) => b.cents - a.cents);
-      for (const { category, index, cents, count } of ranked) {
-        const name = categoryName(category, index);
-        const action = button(null, () => { state.filterCategory(type, index); render(true); }, 'row-action');
-        const row = el('span', null, 'split');
-        row.append(el('strong', name), el('span', amount(cents), 'figure'));
-        action.append(row, el('small', `${count} 笔${state.privacy || !sum ? '' : ` · ${(100 * cents / sum).toFixed(1)}%`}`));
-        if (!state.privacy && sum) {
-          const bar = el('progress');
-          bar.max = sum;
-          bar.value = cents;
-          bar.setAttribute('aria-label', `${name}占比`);
-          action.append(bar);
-        }
-        const item = el('li');
-        item.append(action);
-        list.append(item);
-      }
-      section.append(el('h3', typeNames[type]), ranked.length ? list : el('p', '本月暂无记录。', 'quiet'));
-      view.append(section);
-    }
-  }
-
-  function renderComparison(month, scope) {
-    const model = comparisonView(month.comparison, state.basis, state.metric, state.privacy);
-    if (!model) return;
-    if (scope === 'overview') view.append(el('h3', '选定月与上月'));
-    const choices = el('div', null, 'report-tabs');
-    for (const [basis, label] of Object.entries(comparisonBases)) {
-      const action = button(label, () => {
-        state.basis = basis;
-        render();
-        view.querySelector('.report-tabs [data-basis][aria-pressed="true"]')?.focus();
-      });
-      action.dataset.basis = basis;
-      action.setAttribute('aria-pressed', String(basis === state.basis));
-      choices.append(action);
-    }
-    const metric = el('select', null, 'comparison-metric');
-    metric.setAttribute('aria-label', '支出对比指标');
-    for (const [id, label] of Object.entries(comparisonMetrics)) {
-      metric.append(new Option(id === 'share' && state.basis === 'original' ? '占原账支出' : label, id));
-    }
-    metric.value = state.metric;
-    metric.addEventListener('change', () => {
-      state.metric = metric.value;
-      render();
-      view.querySelector('.comparison-metric')?.focus();
-    });
-    choices.append(metric);
-    view.append(choices);
-    const coverage = el('ul', null, 'comparison-periods');
-    for (const period of model.periods) coverage.append(el('li', `${period.month} · ${period.coverage}`));
-    view.append(coverage);
-
-    function rowPanel(row, nested = false, parentAnchorKey = row.key) {
-      const anchorKey = parentAnchorKey || row.key;
-      const drillTo = drill => {
-        state.openDrill(drill, { key: anchorKey, scrollY: typeof window !== 'undefined' ? window.scrollY : 0 });
-        render(true);
-      };
-      const metrics = el('div', null, 'comparison-values');
-      const cells = [...row.cells, { ...row.delta, label: row.sameDays ? `同期前 ${row.sameDays} 日差额` : '较上月差额' }];
-      for (const { value, label, drill, duplicates, coverage } of cells) {
-        const target = button(null, () => drillTo(drill), 'control metric-cell');
-        target.setAttribute('aria-label', `${row.label} · ${label} · ${value}${duplicates ? ' · 有跨来源疑似重复' : ''}`);
-        target.append(el('small', label), el('strong', value));
-        if (coverage) target.append(el('small', coverage));
-        if (duplicates) target.append(el('small', '疑似重复', 'duplicate-mark'));
-        metrics.append(target);
-      }
-      const body = el('div', null, 'comparison-row-body');
-      body.append(metrics);
-      if (row.comparisonNote) body.append(el('p', row.comparisonNote, 'quiet comparison-note'));
-      if (row.qty) body.append(el('p', row.qty, 'quiet comparison-note'));
-      if (row.effects) body.append(el('p', row.effects, 'quiet comparison-note'));
-      if (row.average) body.append(el('p', row.average, 'quiet comparison-note'));
-      const hasSummary = row.children.length || (!nested && row.kind === 'expense');
-      if (!hasSummary) {
-        const item = el('article', null, 'comparison-leaf');
-        item.dataset.anchorKey = row.key;
-        const heading = el('h4');
-        if (nested) heading.append(button(row.label, () => drillTo(row.cells[0].drill), 'comparison-child-link'));
-        else heading.textContent = row.label;
-        item.append(heading, body);
-        return item;
-      }
-      const item = el('details', null, 'comparison-category');
-      item.dataset.anchorKey = row.key;
-      const title = el('summary', null, 'comparison-category-title');
-      const figures = el('span', row.summary, 'figure');
-      if (row.cells[0].duplicates) figures.append(el('small', '疑似重复', 'comparison-summary-mark duplicate-mark'));
-      title.append(el('strong', row.label), figures);
-      item.open = expanded.has(row.key);
-      item.addEventListener('toggle', () => item.open ? expanded.add(row.key) : expanded.delete(row.key));
-      for (const child of row.children) body.append(rowPanel(child, true, row.key));
-      item.append(title, body);
-      return item;
-    }
-
-    const byPrefix = prefix => model.rows.filter(row => row.key.startsWith(prefix));
-    const spending = byPrefix('expense:');
-    const offsets = byPrefix('offset:');
-    const tags = byPrefix('tag:');
-    const traits = model.rows.find(row => row.key === 'consumption')?.children ?? [];
-    const summaries = model.rows.filter(row => !/^(?:expense|offset|tag|trait):/u.test(row.key));
-    function appendGroup(title, rows, note) {
-      if (!rows.length) return;
-      const group = el('section', null, 'group comparison-group');
-      if (title) group.append(el('h3', title));
-      if (note) group.append(el('p', note, 'quiet comparison-note'));
-      for (const row of rows) group.append(rowPanel(row));
-      view.append(group);
-    }
-    if (scope !== 'categories') appendGroup(null, scope === 'reports' ? summaries.filter(row => row.kind !== 'balance') : summaries);
-    appendGroup('支出大类', spending);
-    if (!spending.length && scope === 'categories') view.append(el('p', '本期暂无已列支出分类。', 'quiet'));
-    if (scope !== 'overview') {
-      renderIncomeCategories(month);
-      if (scope === 'categories') appendGroup('消费结构', traits);
-      appendGroup('项目标签', tags);
-      appendGroup('退款、AA 回款和报销', offsets, state.basis === 'net' ?
-        '已分配款项冲抵对应支出。待分配款项单列。' : '按原账记录流入；展开可查看冲抵分类。');
-    }
-  }
-
-  function renderIncomeCategories(month) {
-    const key = state.basis === 'net' ? 'disposable-income' : 'total-income';
-    const context = month.comparison.modes[state.basis]?.rows.find(row => row.key === key)?.cells[month.month];
-    if (!context?.transactionIds.length) return;
-    const rows = state.rowsForPeriod(context);
-    const groupBy = (items, keyFor) => {
-      const groups = new Map();
-      for (const row of items) {
-        const key = keyFor(row);
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(row);
-      }
-      return [...groups].map(([name, entries]) => ({ name, rows: entries,
-        cents: entries.reduce((sum, row) => sum + row.amountCents, 0) })).sort((a, b) =>
-        b.cents - a.cents || a.name.localeCompare(b.name, 'zh-CN'));
-    };
-    const summary = entry => [
-      comparisonValue(entry.cents, 'amountCents'), comparisonValue(entry.rows.length, 'count'),
-      context.amountCents > 0 ? comparisonValue(entry.cents / context.amountCents, 'share') : '',
-    ].filter(Boolean).join(' · ');
-    const open = (label, rows, anchorKey) => {
-      const ids = new Set(rows.map(row => row.id));
-      const duplicateCount = (month.crossSourceDuplicates ?? []).filter(pair => ids.has(pair.left.id) || ids.has(pair.right.id)).length;
-      state.openDrill(comparisonDrill(label, [[month.month, { ...context,
-        accounts: [...new Set(rows.map(row => row.account).filter(Boolean))], transactionIds: [...ids], duplicateCount,
-      }]]), { key: anchorKey, scrollY: typeof window !== 'undefined' ? window.scrollY : 0 });
-      render(true);
-    };
-    const panel = el('section', null, 'group comparison-group');
-    panel.append(el('h3', state.basis === 'net' ? '可支配收入分类' : '原账收入分类'));
-    for (const parent of groupBy(rows, row => row.categoryParent || row.category || '未分类')) {
-      const token = `income:${parent.name}`;
-      const item = el('details', null, 'comparison-category');
-      item.dataset.anchorKey = token;
-      const title = el('summary', null, 'comparison-category-title');
-      title.append(el('strong', parent.name), el('span', summary(parent), 'figure'));
-      item.open = expanded.has(token);
-      item.addEventListener('toggle', () => item.open ? expanded.add(token) : expanded.delete(token));
-      const body = el('div', null, 'comparison-row-body');
-      body.append(button('查看一级明细', () => open(parent.name, parent.rows, token)));
-      for (const child of groupBy(parent.rows, row => row.categoryChild ?? `${parent.name}·未细分`)) {
-        const action = button(null, () => open(child.name, child.rows, token), 'row-action split');
-        action.append(el('strong', child.name), el('span', summary(child), 'figure'));
-        body.append(action);
-      }
-      item.append(title, body);
-      panel.append(item);
-    }
-    view.append(panel);
   }
 
   function wallet(month) {
-    const close = month.walletClose;
     view.append(el('h2', '账户月结'));
-    const alipaySection = el('section', null, 'group');
-    alipaySection.append(el('h3', '支付宝账户组'));
-    const shownWallet = new Set();
-    function walletRow(name, status, opening, closing, difference) {
-      shownWallet.add(name);
-      const entry = el('article', null, 'wallet-row');
-      entry.append(el('h3', name), el('p', status, 'quiet'), fields([
-        ['期初', amount(opening)], ['期末', amount(closing)], ['月结核对差额', amount(difference)],
-      ], 'summary wallet-values'));
-      alipaySection.append(entry);
-    }
-    walletRow('余额宝', close ? '已核实月结' : month.walletOpeningCents != null ? '期初沿用上月月结，期末待核实' : '待核实',
-      close?.openingCents ?? month.walletOpeningCents, close?.closingCents, close?.differenceCents);
-    const balanceStatus = { official_proof: '余额凭证已核实', calculated_from_csv: '根据已核实期初与流水推算，独立余额差额待核实' };
-    walletRow('支付宝余额', Object.hasOwn(balanceStatus, close?.balanceBasis) ? balanceStatus[close.balanceBasis] : '待核实',
-      close?.balanceOpeningCents, close?.balanceClosingCents);
-    if (close?.scope === 'alipay' && close.combinedOpeningCents != null && close.combinedClosingCents != null) {
-      walletRow('支付宝余额与余额宝合计', '其他资产及负债待核实', close.combinedOpeningCents, close.combinedClosingCents);
-    }
-    view.append(alipaySection);
     const reconciled = month.reports?.cashFlow?.reconciliation ?? [];
-    if (reconciled.length) {
-      const grouped = new Map();
-      for (const row of reconciled) {
-        const groupName = row.parentGroup || row.account;
-        if (!grouped.has(groupName)) grouped.set(groupName, []);
-        grouped.get(groupName).push(row);
-      }
-      let groupIndex = 0;
-      for (const [groupName, rows] of grouped) {
-        const otherRows = rows.filter(row => !shownWallet.has(row.account));
-        if (!otherRows.length) continue;
-        groupIndex++;
-        const section = el('section', null, 'group');
-        section.append(el('h3', state.privacy ? `账户组 ${groupIndex}` : groupName));
-        otherRows.forEach((row, index) => {
-          const isChannel = row.balanceRole === 'channel_only';
-          const statusLabel = isChannel ? '仅记账渠道' : (balanceNames[row.closingStatus] ?? '待核实');
-          const account = el('details', null, 'account-status');
-          account.open = !isChannel && row.closingStatus === 'verified';
-          account.append(el('summary', `${state.privacy ? `账户 ${index + 1}` : row.account} · ${statusLabel}`));
-          if (isChannel) {
-            account.append(fields([['本月渠道净额', amount(row.changeCents)]], 'summary'),
-              el('p', '仅记账渠道（资金由绑定银行卡或零钱结算，余额在对应资金账户核实）。', 'quiet'));
-          } else {
-            account.append(fields([
-              ['期初', `${amount(row.openingCents)} · ${balanceNames[row.openingStatus] ?? '待核实'}`],
-              ['本月变动', amount(row.changeCents)],
-              ['计算期末', amount(row.calculatedClosingCents)],
-              ['期末余额', `${amount(row.closingCents)} · ${statusLabel}`],
-              ['月结核对差额', amount(row.differenceCents)],
-            ], 'summary'));
-            const note = [row.statusNote, state.privacy ? '' : row.note].filter(Boolean).join(' ');
-            if (note) account.append(el('p', note, 'quiet'));
-          }
-          section.append(account);
-        });
-        view.append(section);
-      }
-    } else if (month.accounts.length) {
-      view.append(el('h3', '账单涉及的账户'));
-      month.accounts.forEach((name, index) => {
-        const account = el('details', null, 'account-status');
-        account.append(el('summary', `${state.privacy ? `账户 ${index + 1}` : name} · 待核实`),
-          fields([['期初', '待核实'], ['期末', '待核实'], ['月结核对差额', '待核实']], 'summary'));
-        view.append(account);
-      });
-    }
-    if (close && !state.privacy) view.append(el('p', `月结来源 ${close.sourceName}`, 'quiet'));
-    if (month.evidence.length && !state.privacy) {
-      const list = el('ul', null, 'notes');
-      for (const item of month.evidence) list.append(el('li', `${item.filename} · ${item.sourceLabel}`));
-      view.append(el('h3', '对账凭证'), list);
+    const legacy = { verifiedLiquidAssetCents: month.reports?.balance?.verifiedLiquidAssetCents,
+      cards: reconciled.filter(row => row.balanceRole === 'tracked' && row.liquid && row.closingCents != null)
+        .map(row => ({ ...row, title: row.account, kind: 'bank' })) };
+    appendChart(walletPanel(month.reports?.wallet ?? legacy, { amount }));
+    if (month.evidence?.length || month.walletClose?.sourceName) {
+      const sources = el('details', null, 'group');
+      sources.append(el('summary', '查看对账凭证'));
+      if (month.walletClose?.sourceName) sources.append(el('p', month.walletClose.sourceName, 'quiet'));
+      for (const item of month.evidence ?? []) sources.append(el('p', `${item.filename} · ${item.sourceLabel}`, 'quiet'));
+      view.append(sources);
     }
   }
+
+  function openSelection(pick) {
+    const month = state.current;
+    const target = selectedTransactions(month, pick.dataset.pick, state.privacy);
+    if (!target) return;
+    const coverage = month.comparison?.months?.find(row => row.month === month.month);
+    const ids = new Set(target.rows.map(row => row.id));
+    const duplicates = (month.crossSourceDuplicates ?? []).filter(pair => ids.has(pair.left.id) || ids.has(pair.right.id));
+    const drill = comparisonDrill(target.label, [[month.month, { status: coverage?.status ?? 'partial',
+      cutoffDate: coverage?.cutoffDate, transactionIds: [...ids], duplicateCount: duplicates.length }]]);
+    state.openDrill({ ...drill, flat: true }, { key: pick.dataset.anchorKey, scrollY: window.scrollY });
+    render(true);
+  }
+
+  view.addEventListener('click', event => {
+    if (!state.snapshot || state.privacy) return;
+    const target = event.target.closest('button');
+    if (!target) return;
+    if (target.hasAttribute('data-open-impact')) {
+      state.page = 'reports';
+      state.report = 'impact';
+      render(true);
+    } else if (target.dataset.pick) openSelection(target);
+    else if (target.dataset.transaction) {
+      const row = state.rowById(Number(target.dataset.transaction));
+      if (row) showDetail(row);
+    }
+  });
 
   function showDetail(row) {
     detailContent.replaceChildren(fields(detailFields(row, state.privacy), 'detail-fields'), el('h3', '原始导入记录'),
@@ -762,26 +539,39 @@ function mount() {
   }
 
   function reports(month) {
-    view.append(el('h2', reportNames[state.report]));
+    view.append(el('h2', reportNames[state.report], 'sr-only'));
     if (!month.reports) { view.append(el('p', '请重新导出账本以查看三表。', 'quiet')); return; }
-    const controls = el('div', null, 'report-tabs');
-    for (const [key, label] of Object.entries(reportNames).filter(([key]) => key !== 'management' || month.reports.management)) {
-      const control = button(label, () => { state.report = key; render(); view.querySelector('[aria-pressed="true"]')?.focus(); });
-      control.setAttribute('aria-pressed', String(key === state.report));
-      controls.append(control);
-    }
-    view.append(controls);
+    switcher(reportNames, state.report, key => { state.report = key; }, '月度报表', true);
     const management = month.reports.management;
-    const options = { amount, privacy: state.privacy };
-    if (state.report === 'management' && management) {
-      appendChart(healthCard(management.health, { privacy: state.privacy }));
-      appendChart(spendingStructureChart(management.health?.spending, { amount, privacy: state.privacy }));
-      renderSections([...healthSections(management.health, options).slice(2), ...varianceSections(management.variance, options)]);
+    const options = { amount, privacy: state.privacy, baseline: month.reports.isBaseline };
+    if (state.report === 'impact') {
+      appendChart(impactPanel(month.reports.lifeImpact, options));
+      return;
+    }
+    if (state.report === 'income') {
+      appendChart(incomePanel(month, options));
+      const net = month.reports.spending?.net;
+      if (net) {
+        const box = el('details', null, 'group');
+        box.append(el('summary', '净消费与回款'), fields([['可支配收入', amount(net.disposableIncomeCents)],
+          ['个人净消费', amount(net.expenseCents)], ['结余', amount(net.netCents)]], 'summary'));
+        for (const item of [...net.offsets.filter(row => row.count), ...net.tags]) {
+          box.append(button(`${item.name} · ${amount(item.amountCents)}`, () => {
+            const coverage = month.comparison?.months?.find(row => row.month === month.month);
+            const rows = chronological(state.rowsForPeriod(item));
+            const drill = comparisonDrill(item.name, [[month.month, { ...coverage, transactionIds: rows.map(row => row.id) }]]);
+            state.openDrill({ ...drill, flat: true }, { scrollY: window.scrollY, netOpen: true });
+            render(true);
+          }, 'row-action'));
+        }
+        box.dataset.netDetails = '';
+        view.append(box);
+      }
       return;
     }
     if (state.report === 'balance' && management) {
       const monthEnd = management.asOfBalance.dates.selected;
-      const bar = el('div', null, 'report-tabs');
+      const bar = el('div', null, 'as-of-bar');
       const label = el('label', '截至日 ');
       const picker = el('input');
       picker.type = 'date';
@@ -793,7 +583,7 @@ function mount() {
       bar.append(label, button('本月最新时点', () => { asOfDate = management.latestDate; render(); }));
       view.append(bar);
       const { balance, bridge } = asOfAtDate(management, asOfDate);
-      appendChart(bridgeWaterfall(bridge, { amount, privacy: state.privacy }));
+      appendChart(bridgeWaterfall(bridge, options));
       renderSections(balanceSections(balance, options));
       const bridgeDetail = el('details', null, 'group');
       bridgeDetail.append(el('summary', '净资产变动解释明细'));
@@ -806,12 +596,9 @@ function mount() {
       return;
     }
     if (state.report === 'cashFlow' && month.reports.cashFlow.statement) {
+      appendChart(cashFlowPanel(month.reports.cashFlow, options));
       renderSections(cashStatementSections(month.reports.cashFlow.statement, options));
-    }
-    if (state.report === 'income' && month.comparison) {
-      renderComparison(month, 'reports');
-      const accounts = reportSections(month.reports, state.report, state.privacy).at(-1);
-      renderSections([{ ...accounts, title: '按账户（原账）' }]);
+      renderSections(reportSections(month.reports, state.report, state.privacy).slice(1));
       return;
     }
     renderSections(reportSections(month.reports, state.report, state.privacy));
@@ -855,53 +642,14 @@ function mount() {
 
   let planningTab = 'plan';
   function planning(month) {
-    view.append(el('h2', '财务规划'));
-    view.append(el('p', '手机端为离线只读看板：预算、储蓄率、应急金、持仓与投研标的请在电脑桌面端（Finance.cmd personal）设置后重新同步。', 'quiet'));
-    const controls = el('div', null, 'report-tabs');
-    for (const [key, label] of [['plan', '规划'], ['holdings', '资产与持仓'], ['research', '投研']]) {
-      const control = button(label, () => { planningTab = key; render(); view.querySelector('[aria-pressed="true"]')?.focus(); });
-      control.setAttribute('aria-pressed', String(planningTab === key));
-      controls.append(control);
-    }
-    view.append(controls);
-    if (planningTab === 'research') {
-      const sections = mobileResearchSections(state.snapshot.research, state.privacy);
-      if (sections.length) renderSections(sections);
-      else view.append(el('p', '请重新导出账本以查看投资研究。', 'quiet'));
-      return;
-    }
-    const sections = mobilePlanningSections(month, state.privacy);
+    view.append(el('h2', '财务规划', 'sr-only'));
+    switcher({ plan: '我的规划', holdings: '资产与负债' }, planningTab, key => { planningTab = key; }, '财务规划');
     if (planningTab === 'holdings') {
-      const visible = sections.slice(4);
-      if (visible.length) renderSections(visible);
-      else view.append(el('p', '请重新导出账本以查看资产与持仓。', 'quiet'));
-      return;
+      appendChart(coreAssetsPanel(month, state.snapshot.latestPortfolio, { amount }));
+    } else {
+      appendChart(personalPlanPanel(month, { amount }));
     }
-    if (month.planning) {
-      appendChart(budgetChart(month.planning.budget, { amount, privacy: state.privacy }));
-      appendChart(allocationChart(month.planning.allocation, { privacy: state.privacy, labels: assetClassLabels }));
-    }
-    const forecast = mobileForecast(month, state.snapshot.plannedCashItems, state.privacy);
-    if (month.planning?.forecast) {
-      appendChart(forecastChart(month.planning.forecast, { amount, privacy: state.privacy }));
-    }
-    if (forecast) {
-      const box = el('section', null, 'group');
-      box.append(el('h3', '应急金与 12 个月资金要点'), fields(forecast.fields, 'summary'));
-      const detailTable = el('details', null, 'account-status');
-      detailTable.append(el('summary', '逐月预测明细表'), table(forecast));
-      box.append(detailTable);
-      view.append(box);
-      renderSections([{ title: '资金计划', children: forecast.items }]);
-    }
-    if (sections.length) {
-      const detailPlans = el('details', null, 'group');
-      detailPlans.append(el('summary', '预算、储蓄率、应急金与资产配置明细'));
-      renderSections(sections.slice(0, 4), detailPlans);
-      view.append(detailPlans);
-    } else view.append(el('p', '请重新导出账本以查看财务规划和持仓。', 'quiet'));
-    renderSections([...healthSections(month.reports?.management?.health, { amount, privacy: state.privacy }).slice(2),
-      ...varianceSections(month.reports?.management?.variance, { amount, privacy: state.privacy })]);
+    view.append(el('p', '手机端为离线只读看板。请在电脑端编辑规划和持仓，完成同步后在此查看。', 'quiet'));
   }
 
   function transactions(month) {
@@ -972,26 +720,19 @@ function mount() {
   }
 
   function transactionItem(row, duplicateIds) {
-    const type = typeNames[txType(row)];
-    const action = button(null, () => showDetail(row), 'row-action');
-    const head = el('span', null, 'split');
-    head.append(el('strong', row.description || type), el('span', amount(row.amountCents), 'figure'));
-    const marks = [row.manual ? '补录' : '', row.referenceOnly ? '仅对账参考' : row.excluded ? '已排除' : row.phaseAction === 'edit' ? '已修正' : '',
-      duplicateIds.has(row.id) ? '疑似重复' : ''];
-    const sub = [row.date, row.account, row.toAccount, effectiveCategory(row), type, ...marks].filter(Boolean).join(' · ');
-    action.append(head, el('small', sub));
-    const item = el('li');
-    item.append(action);
-    return item;
+    return chartElement(transactionLine(row, { amount, privacy: state.privacy, flagged: duplicateIds.has(row.id) }));
   }
 
   function drillPage() {
     const drill = state.drill;
     const backLabel = `返回${pageNames[drill.fromPage] ?? '上一页'}`;
-    view.append(el('h2', drill.label), button(backLabel, () => { const anchor = state.closeDrill(); render(false, anchor); }));
+    const top = el('div', null, 'drill-heading');
+    top.append(button(backLabel, () => { const anchor = state.closeDrill(); render(false, anchor); }), el('h2', drill.label));
+    view.append(top);
     for (const period of drill.periods) {
       const group = el('section', null, 'group drill-period');
-      group.append(el('h3', period.month), el('p', coverageLabel(period), 'quiet'));
+      if (drill.flat) group.append(el('p', `${period.month} · ${period.transactionIds.length} 笔 · 按时间先后排列`, 'quiet'));
+      else group.append(el('h3', period.month), el('p', coverageLabel(period), 'quiet'));
       if (period.accounts.length) group.append(el('p', `账户 ${period.accounts.join('、')}`, 'quiet'));
       const monthly = state.snapshot.months.find(item => item.month === period.month);
       const rows = state.rowsForPeriod(period);
@@ -1047,6 +788,7 @@ function mount() {
     monthPicker.hidden = state.privacy;
     if (state.privacy) {
       monthPicker.replaceChildren();
+      nav.querySelector('[aria-current]')?.removeAttribute('aria-current');
       view.append(el('h2', '隐私模式已开启'), el('p', '账本内容已遮罩。', 'quiet'));
       return;
     }
@@ -1060,15 +802,11 @@ function mount() {
     }
     ({ overview, categories, wallet, reports, planning, transactions })[state.page](state.current);
     if (restoreAnchor) {
+      if (restoreAnchor.netOpen && view.querySelector('[data-net-details]')) view.querySelector('[data-net-details]').open = true;
       const target = restoreAnchor.key ? [...view.querySelectorAll('[data-anchor-key]')].find(node => node.dataset.anchorKey === restoreAnchor.key) : null;
-      if (target) {
-        const focusTarget = target.querySelector('summary, h4 button, h4') ?? target;
-        if (focusTarget === target) target.tabIndex = -1;
-        focusTarget.focus?.({ preventScroll: true });
-        target.scrollIntoView?.({ block: 'center', behavior: 'instant' });
-      } else if (Number.isFinite(restoreAnchor.scrollY)) {
-        window.scrollTo?.(0, restoreAnchor.scrollY);
-      }
+      target?.focus?.({ preventScroll: true });
+      if (Number.isFinite(restoreAnchor.scrollY)) window.scrollTo?.(0, restoreAnchor.scrollY);
+      else target?.scrollIntoView?.({ block: 'center', behavior: 'instant' });
     } else if (moveFocus) {
       const heading = view.querySelector('h2');
       heading.tabIndex = -1;
@@ -1105,13 +843,14 @@ function mount() {
       submit.disabled = false;
     }
   });
-  monthPicker.addEventListener('change', () => { clearDetail(); expanded.clear(); asOfDate = undefined; state.setMonth(monthPicker.value); render(); });
+  monthPicker.addEventListener('change', () => { clearDetail(); asOfDate = undefined; state.setMonth(monthPicker.value); render(); });
   $('#privacy').addEventListener('click', () => { clearDetail(); state.setPrivacy(!state.privacy); render(); });
   $('#lock').addEventListener('click', () => { lock(); passphraseInput.focus(); });
   function lock() {
     state.lock();
     asOfDate = undefined;
-    expanded.clear();
+    planningTab = 'plan';
+    categoryType = 'expense';
     clearDetail();
     vaultForm.reset();
     feedback.textContent = '';
@@ -1134,6 +873,7 @@ function mount() {
       if (valid === 'auto') delete document.documentElement.dataset.theme;
       else document.documentElement.dataset.theme = valid;
       themeToggle.textContent = labels[valid];
+      document.querySelectorAll('meta[name="theme-color"]').forEach(node => { node.content = valid === 'light' ? '#f4f8fb' : '#04070b'; });
       try { localStorage.setItem('pfa_mobile_theme', valid); } catch {}
     };
     let saved = 'auto';
