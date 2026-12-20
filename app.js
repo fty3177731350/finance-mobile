@@ -1,9 +1,10 @@
 import { decryptVault, MODES } from './vault.js';
-import { assetClassLabels, chronological, forecastView, planningSections, researchSections, selectedTransactions, transactionMoment } from './finance-views.js';
+import { adjacentMonth, assetClassLabels, chronological, forecastView, overviewDrill, planningSections,
+  researchSections, selectedTransactions, transactionMoment } from './finance-views.js';
 import { comparisonDrill, coverageLabel } from './comparison-views.js';
 import { asOfAtDate, balanceSections, bridgeSections, cashStatementSections, statementTone, transferFields } from './management-views.js';
-import { bridgeWaterfall, cashFlowPanel, categoryPanel, chartElement, coreAssetsPanel, impactPanel, impactTeaser, incomePanel,
-  monthHero, monthlyChange, netWorthChart, overviewStrip, personalPlanPanel, signalIcon, transactionLine, trendChart, walletPanel } from './charts.js';
+import { bridgeWaterfall, cashFlowPanel, categoryPanel, chartElement, coreAssetsPanel, impactPanel, incomePanel,
+  netWorthChart, overviewEvidence, overviewPanel, personalPlanPanel, signalIcon, transactionLine, trendChart, walletPanel } from './charts.js';
 
 const money = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' });
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
@@ -25,37 +26,47 @@ const displayRatio = (value, privacy) => value == null ? '—' : privacy ? '•�
 export function createVaultState(decrypt = decryptVault) {
   let snapshot = null;
   let rowsById = new Map();
+  const filters = new Map();
   let epoch = 0;
   const state = {
     month: '', page: 'overview', report: 'income', privacy: false, type: 'all', category: -1, query: '',
-    basis: 'net', metric: 'amountCents', drill: null,
+    basis: 'net', metric: 'amountCents', drill: null, manualMonth: false,
     get snapshot() { return snapshot; },
     get current() { return snapshot?.months.find(item => item.month === state.month) ?? null; },
     async unlock(envelope, secret) {
       const attempt = ++epoch;
-      const decoded = await decrypt(await envelope, secret);
+      const vault = await envelope;
+      if (attempt !== epoch) return false;
+      const decoded = await decrypt(vault, secret);
       if (attempt !== epoch) return false;
       snapshot = decoded;
       rowsById = new Map(decoded.months.flatMap(month => month.transactions.map(row => [row.id, row])));
-      state.setMonth(decoded.months[0].month);
+      state.setMonth(decoded.months[0].month, false);
       return true;
     },
     lock() {
       epoch++;
       snapshot = null;
       rowsById.clear();
-      state.month = '';
-      state.page = 'overview';
-      state.report = 'income';
+      filters.clear();
+      Object.assign(state, { month: '', page: 'overview', report: 'income', privacy: false,
+        manualMonth: false, basis: 'net', metric: 'amountCents' });
       state.clearFilters();
     },
     clearFilters() { Object.assign(state, { type: 'all', category: -1, query: '', drill: null }); },
-    setMonth(month) {
-      if (!snapshot?.months.some(item => item.month === month)) return;
+    setMonth(month, manual = true) {
+      if (!snapshot || !adjacentMonth(month, 0)) return;
+      if (state.month) filters.set(state.month, { type: state.type, category: state.category, query: state.query });
+      if (state.drill) state.closeDrill();
       state.month = month;
+      state.manualMonth = manual;
       state.clearFilters();
+      Object.assign(state, filters.get(month));
     },
-    setPrivacy(value) { state.privacy = value; if (value) state.query = ''; },
+    setPrivacy(value) {
+      state.privacy = value;
+      if (value) { state.query = ''; filters.clear(); }
+    },
     rowById(id) { return rowsById.get(id); },
     filterCategory(type, index) { Object.assign(state, { type, category: index, drill: null, page: 'transactions', query: '' }); },
     openDrill(drill, anchor = null) { state.drill = { ...drill, fromPage: state.page, anchor }; state.page = 'transactions'; },
@@ -169,7 +180,15 @@ const updateInterval = 30_000;
 const updateFailed = '检查更新失败，请稍后重试';
 const checkedTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 
-export function mountMobileUpdates({ button, status, state, passphraseInput, isUnlocking }, { window, document, navigator } = globalThis) {
+export function mountPrivacyShield({ mask, lock }, { window, document } = globalThis) {
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || document.visibilityState === 'hidden') mask();
+  });
+  window.addEventListener('blur', mask);
+  window.addEventListener('pagehide', lock);
+}
+
+export function mountMobileUpdates({ button, status, state, passphraseInput, isUnlocking, beforeReload = () => state.lock?.() }, { window, document, navigator } = globalThis) {
   const serviceWorker = navigator.serviceWorker;
   let controller = serviceWorker?.controller;
   const hadController = Boolean(controller);
@@ -199,6 +218,7 @@ export function mountMobileUpdates({ button, status, state, passphraseInput, isU
       }
     }
     reloading = true;
+    beforeReload();
     window.location.reload();
   }
 
@@ -334,6 +354,7 @@ function mount() {
   const monthPicker = $('#month');
   const nav = $('#nav');
   let asOfDate;
+  let overviewReturn;
 
   function el(tag, label, className) {
     const node = document.createElement(tag);
@@ -394,10 +415,7 @@ function mount() {
     const summary = month.summary;
     const checklist = month.closeChecklist ?? report.closeChecklist;
     view.append(el('h2', '本月概览', 'sr-only'));
-    appendChart(monthHero({ ...report, income: report.income ?? summary }, { amount, status: checklist?.status }));
-    appendChart(overviewStrip(report, { amount }));
-    appendChart(impactTeaser(report.lifeImpact));
-    appendChart(monthlyChange(month.comparison, { amount }));
+    appendChart(overviewPanel(month.overview, { amount, manual: state.manualMonth, today: new Date() }));
     const trends = (state.snapshot.trends ?? []).filter(row => row.month <= month.month);
     if (trends.length > 1) {
       const box = el('details', null, 'group');
@@ -408,6 +426,7 @@ function mount() {
     }
     if (checklist) {
       const card = el('details', null, 'group');
+      card.dataset.checklist = '';
       card.append(el('summary', '月结清单'), el('p', checklist.nextAction, 'quiet'));
       const hints = el('ul', null, 'notes');
       for (const row of checklist.groups) hints.append(el('li', `${row.parentGroup} · ${row.nextAction}`));
@@ -491,10 +510,49 @@ function mount() {
     render(true);
   }
 
+  function openOverview(target) {
+    const overview = state.current?.overview;
+    if (!overview) return;
+    const key = target.dataset.overview;
+    const anchor = { key: target.dataset.anchorKey, scrollY: window.scrollY };
+    if (key === 'latest') return selectMonth(overview.latestActiveMonth);
+    if (key === 'assets' || key === 'cash') {
+      $('#detail-title').textContent = key === 'assets' ? '净资产依据' : '现金核实依据';
+      detailContent.replaceChildren();
+      appendChart(overviewEvidence(overview, key, { amount }), detailContent);
+      detail.showModal();
+      return;
+    }
+    const action = overview.action;
+    if (key === 'action') {
+      if (action.kind === 'checklist') {
+        const checklist = view.querySelector('[data-checklist]');
+        if (checklist) { checklist.open = true; checklist.querySelector('summary').focus(); }
+        return;
+      }
+      if (action.kind === 'impact' || action.kind === 'balance') {
+        overviewReturn = { anchor, report: state.report };
+        state.page = 'reports';
+        state.report = action.kind;
+        render(true);
+        return;
+      }
+    }
+    const spec = key === 'action' ? { month: overview.month, label: action.text, cell: { ...overview.flow.coverage,
+      transactionIds: action.transactionIds.filter(id => state.rowById(id)), duplicateCount: action.kind === 'duplicate' ? 1 : 0 } } :
+      overviewDrill(overview, key, state.manualMonth);
+    if (!spec) return;
+    const rows = chronological(state.rowsForPeriod(spec.cell));
+    const drill = comparisonDrill(spec.label, [[spec.month, { ...spec.cell, transactionIds: rows.map(row => row.id) }]]);
+    state.openDrill({ ...drill, flat: true, issue: key === 'action' && action.kind === 'issue' ? action : null }, anchor);
+    render(true);
+  }
+
   view.addEventListener('click', event => {
     if (!state.snapshot || state.privacy) return;
     const target = event.target.closest('button');
     if (!target) return;
+    if (target.dataset.overview) return openOverview(target);
     if (target.hasAttribute('data-open-impact')) {
       state.page = 'reports';
       state.report = 'impact';
@@ -507,6 +565,7 @@ function mount() {
   });
 
   function showDetail(row) {
+    $('#detail-title').textContent = '交易详情';
     detailContent.replaceChildren(fields(detailFields(row, state.privacy), 'detail-fields'), el('h3', '原始导入记录'),
       fields(sourceFields(row.original, state.privacy), 'detail-fields'));
     const offsetSource = state.rowById(row.expenseOffset?.expenseId);
@@ -549,7 +608,8 @@ function mount() {
       return;
     }
     if (state.report === 'income') {
-      appendChart(incomePanel(month, options));
+      switcher({ net: '个人净负担', original: '原账口径' }, state.basis, key => { state.basis = key; }, '统计口径');
+      appendChart(incomePanel(month, { ...options, basis: state.basis }));
       const net = month.reports.spending?.net;
       if (net) {
         const box = el('details', null, 'group');
@@ -729,9 +789,14 @@ function mount() {
     const top = el('div', null, 'drill-heading');
     top.append(button(backLabel, () => { const anchor = state.closeDrill(); render(false, anchor); }), el('h2', drill.label));
     view.append(top);
+    if (drill.issue) {
+      view.append(el('p', drill.issue.detail + ' 请在电脑端「差异核对」处理。', 'quiet'));
+      for (const row of drill.issue.evidence) view.append(fields([['来源', row.source], ['日期', row.date],
+        ['摘要', row.description], ['金额', amount(row.amountCents)]], 'summary'));
+    }
     for (const period of drill.periods) {
       const group = el('section', null, 'group drill-period');
-      if (drill.flat) group.append(el('p', `${period.month} · ${period.transactionIds.length} 笔 · 按时间先后排列`, 'quiet'));
+      if (drill.flat) group.append(el('p', `${period.month} · ${coverageLabel(period)} · ${period.transactionIds.length} 笔 · 按时间先后排列`, 'quiet'));
       else group.append(el('h3', period.month), el('p', coverageLabel(period), 'quiet'));
       if (period.accounts.length) group.append(el('p', `账户 ${period.accounts.join('、')}`, 'quiet'));
       const monthly = state.snapshot.months.find(item => item.month === period.month);
@@ -759,7 +824,7 @@ function mount() {
         const list = el('ul', null, 'rows transactions');
         list.append(...rows.map(row => transactionItem(row, duplicateIds)));
         group.append(list);
-      } else if (!period.balances.length && !period.holdings.length) {
+      } else if (!period.balances.length && !period.holdings.length && !drill.issue) {
         const notes = { missing: '本期缺少可回查资料。', partial: '已提供资料中无匹配交易，完整月份仍待核实。', complete: '本期无匹配交易。' };
         group.append(el('p', notes[period.status], 'quiet'));
       }
@@ -769,38 +834,65 @@ function mount() {
 
   function clearDetail() {
     if (detail.open) detail.close();
+    $('#detail-title').textContent = '交易详情';
     detailContent.replaceChildren();
+  }
+
+  function returnToOverview() {
+    const origin = overviewReturn;
+    overviewReturn = null;
+    state.page = 'overview';
+    state.report = origin.report;
+    render(false, origin.anchor);
   }
 
   function render(moveFocus = false, restoreAnchor = null) {
     const ready = Boolean(state.snapshot);
     $('#locked').hidden = ready;
     $('#unlocked').hidden = !ready;
+    $('#ledger-controls').hidden = !ready;
     nav.hidden = !ready || state.privacy;
     const status = $('#snapshot-status');
     status.hidden = !ready || state.privacy;
     status.textContent = status.hidden ? '' : `${MODES[state.snapshot.mode]} · 快照 ${dateTime.format(new Date(state.snapshot.generatedAt))}`;
     view.replaceChildren();
-    if (!ready) { monthPicker.replaceChildren(); return; }
     const privacy = $('#privacy');
-    privacy.textContent = state.privacy ? '退出隐私模式' : '隐私模式';
+    privacy.textContent = state.privacy ? '退出隐私模式' : '隐私';
     privacy.setAttribute('aria-pressed', String(state.privacy));
-    monthPicker.hidden = state.privacy;
-    if (state.privacy) {
+    const coverage = $('#coverage-status');
+    coverage.hidden = $('#month-wrap').hidden = !ready || state.privacy;
+    if (!ready || state.privacy) {
+      coverage.textContent = '';
       monthPicker.replaceChildren();
       nav.querySelector('[aria-current]')?.removeAttribute('aria-current');
+      if (!ready) return;
       view.append(el('h2', '隐私模式已开启'), el('p', '账本内容已遮罩。', 'quiet'));
       return;
     }
-    if (!monthPicker.options.length) {
-      monthPicker.replaceChildren(...state.snapshot.months.map(item => new Option(item.month, item.month)));
-    }
+    const month = state.current;
+    const flow = month?.overview?.flow;
+    const assetDate = month?.overview?.assets.date;
+    const scope = flow?.coverage ?? month?.reports?.coverage;
+    coverage.textContent = '收支' + coverageLabel(scope) +
+      (scope?.status === 'complete' && scope.cutoffDate ? ' · 截至 ' + scope.cutoffDate : '') +
+      (assetDate ? ' · 资产 ' + assetDate : '');
+    const months = [...new Set([state.month, ...state.snapshot.months.map(item => item.month)])].sort().reverse();
+    monthPicker.replaceChildren(...months.map(key => new Option(key, key)));
     monthPicker.value = state.month;
+    $('#month-prev').disabled = !adjacentMonth(state.month, -1);
+    $('#month-next').disabled = !adjacentMonth(state.month, 1);
     for (const link of nav.querySelectorAll('button')) {
       if (link.dataset.page === state.page) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     }
-    ({ overview, categories, wallet, reports, planning, transactions })[state.page](state.current);
+    if (overviewReturn && state.page === 'reports') view.append(button('返回概览', returnToOverview, 'control overview-return'));
+    if (month) ({ overview, categories, wallet, reports, planning, transactions })[state.page](month);
+    else {
+      const latest = state.snapshot.months[0].overview?.latestActiveMonth ?? state.snapshot.months[0].month;
+      view.append(el('h2', state.month + ' · 缺资料'), el('p', '该月不在本次快照范围内。', 'quiet'),
+        button('返回 ' + latest, () => selectMonth(latest)));
+      if (state.page === 'planning') appendChart(coreAssetsPanel({ month: state.month }, state.snapshot.latestPortfolio, { amount }));
+    }
     if (restoreAnchor) {
       if (restoreAnchor.netOpen && view.querySelector('[data-net-details]')) view.querySelector('[data-net-details]').open = true;
       const target = restoreAnchor.key ? [...view.querySelectorAll('[data-anchor-key]')].find(node => node.dataset.anchorKey === restoreAnchor.key) : null;
@@ -821,6 +913,7 @@ function mount() {
     return response.json();
   };
   let busy = false;
+  let unlockVersion = 0;
   vaultForm.addEventListener('submit', async event => {
     event.preventDefault();
     if (busy) return;
@@ -829,37 +922,64 @@ function mount() {
     passphraseInput.value = '';
     if (!globalThis.crypto?.subtle) { feedback.textContent = '请通过 HTTPS 或本机预览打开手机站。'; return; }
     busy = true;
+    const version = ++unlockVersion;
     submit.disabled = true;
     feedback.textContent = '正在解锁…';
     try {
-      if (!await state.unlock(fetchVault(), secret)) { feedback.textContent = ''; return; }
+      if (!await state.unlock(fetchVault(), secret) || version !== unlockVersion) return;
       feedback.textContent = '';
       render(true);
     } catch {
+      if (version !== unlockVersion) return;
       feedback.textContent = '无法解锁。请检查口令，或重新获取完整的手机站发布包。';
       passphraseInput.focus();
     } finally {
-      busy = false;
-      submit.disabled = false;
+      if (version === unlockVersion) { busy = false; submit.disabled = false; }
     }
   });
-  monthPicker.addEventListener('change', () => { clearDetail(); asOfDate = undefined; state.setMonth(monthPicker.value); render(); });
+  function selectMonth(month) {
+    if (!month || state.privacy || !state.snapshot) return;
+    clearDetail();
+    asOfDate = undefined;
+    overviewReturn = null;
+    state.setMonth(month);
+    render();
+    window.scrollTo(0, 0);
+  }
+  monthPicker.addEventListener('change', () => selectMonth(monthPicker.value));
+  $('#month-prev').addEventListener('click', () => selectMonth(adjacentMonth(state.month, -1)));
+  $('#month-next').addEventListener('click', () => selectMonth(adjacentMonth(state.month, 1)));
   $('#privacy').addEventListener('click', () => { clearDetail(); state.setPrivacy(!state.privacy); render(); });
   $('#lock').addEventListener('click', () => { lock(); passphraseInput.focus(); });
   function lock() {
+    unlockVersion++;
+    busy = false;
+    vaultForm.querySelector('button').disabled = false;
     state.lock();
+    overviewReturn = null;
     asOfDate = undefined;
     planningTab = 'plan';
     categoryType = 'expense';
     clearDetail();
     vaultForm.reset();
+    passphraseInput.value = '';
     feedback.textContent = '';
     render();
   }
   detail.addEventListener('close', () => { if (!detail.open) detailContent.replaceChildren(); });
-  window.addEventListener('pagehide', lock);
+  mountPrivacyShield({ lock, mask() {
+    if (busy) return lock();
+    if (!state.snapshot || state.privacy) return;
+    clearDetail();
+    state.setPrivacy(true);
+    render();
+  } });
   for (const link of nav.querySelectorAll('button')) link.addEventListener('click', () => {
-    if (state.drill) state.clearFilters();
+    if (!state.snapshot || state.privacy) return;
+    if (state.drill && state.drill.fromPage === link.dataset.page) return render(false, state.closeDrill());
+    if (overviewReturn && link.dataset.page === 'overview') return returnToOverview();
+    overviewReturn = null;
+    state.drill = null;
     state.page = link.dataset.page;
     render(true);
   });
@@ -885,7 +1005,7 @@ function mount() {
     });
   }
 
-  mountMobileUpdates({ button: $('#check-update'), status: $('#offline'), state, passphraseInput, isUnlocking: () => busy });
+  mountMobileUpdates({ button: $('#check-update'), status: $('#offline'), state, passphraseInput, isUnlocking: () => busy, beforeReload: lock });
 }
 
 if (typeof document !== 'undefined') mount();

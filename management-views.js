@@ -1,4 +1,4 @@
-import { assetClassLabels } from './finance-views.js';
+import { assetClassLabels, fxDisclosure } from './finance-views.js';
 
 const sectionNames = { currentAssets: '流动资产', investmentAssets: '投资资产', otherAssets: '其他资产',
   shortTermLiabilities: '短期负债', longTermLiabilities: '长期负债', netWorth: '净资产' };
@@ -47,6 +47,7 @@ export function balanceSections(balance, { amount, privacy = false, baseline = f
         ['来源依据', sourceNames[p.source] ?? '待补余额依据'],
         ...(p.assetClass ? [['资产大类', assetClassLabels[p.assetClass]]] : []),
         ...(p.foreignMarketValue != null ? [['原币市值', `${p.foreignMarketValue} ${p.currency}`]] : []),
+        ...(p.fxRate ? [['参考汇率', `1 ${p.currency} = ${p.fxRate} CNY`], ['折算口径', fxDisclosure(p)]] : []),
         ...(p.side === 'liability' ? [['到期日', p.maturityDate ?? '待补，暂按短期列示']] : []),
         ...(anchor ? [['余额依据', `${sourceNames[anchor.source]} · ${asOf(anchor.asOfDate)} · ${amount(anchor.amountCents)}${anchor.basis === 'opening' ? '（次月期初）' : ''}`]] : []),
         ...(anchor?.filename ? [['凭证文件', anchor.filename]] : []),
@@ -68,8 +69,10 @@ export function balanceSections(balance, { amount, privacy = false, baseline = f
         return [label, ...[current, last, totals.previousYear[key], current == null || last == null ? null : current - last].map(amount)];
       }),
   ];
+  const hasLiabilities = sections.some(section => section.key.endsWith('Liabilities') &&
+    section.groups.some(group => group.children.some(child => child.selected)));
   return [{ title: '时点资产负债表', table: { headers: ['项目', ...columns.map(([key, label]) => dateLabel(key, label))], rows },
-    note: `截至所选日有 ${totals.selected.estimatedCount} 项为推算或沿用估值，${totals.selected.unverifiedCount} 项待补金额。资产和负债合计包含已有金额的项目。`,
+    note: (hasLiabilities ? '' : '负债尚未登记。') + `截至所选日有 ${totals.selected.estimatedCount} 项为推算或沿用估值，${totals.selected.unverifiedCount} 项待补金额。资产和负债合计包含已有金额的项目。`,
     children: sections.filter(section => section.groups.length).map(section => ({ title: sectionNames[section.key],
       children: section.groups.flatMap(group => group.name == null ? group.children.map(details) :
         [{ title: group.name, fields: fields(group), children: group.children.map(details) }]) })) }];

@@ -2,7 +2,7 @@ const money = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY
 const signed = (value, format) => value > 0 ? `+${format(value)}` : format(value);
 
 export const comparisonMetrics = Object.freeze({ amountCents: '金额', count: '笔数', averageCents: '单笔均额', share: '占个人净消费' });
-export const comparisonBases = Object.freeze({ net: '个人净消费口径', original: '原账口径' });
+export const comparisonBases = Object.freeze({ net: '个人净负担口径', original: '原账口径' });
 
 function ratio(value) {
   if (value && Number((Math.abs(value) * 100).toFixed(1)) === 0) return value > 0 ? '<0.1%' : '>−0.1%';
@@ -24,6 +24,9 @@ export function comparisonValue(value, metric, withSign = false) {
 export function coverageLabel(cell) {
   if (!cell || cell.status === 'missing') return '缺资料';
   if (cell.status === 'complete') return '完整覆盖';
+  if (cell.coveredThrough && cell.coveredThrough !== cell.cutoffDate) {
+    return `部分覆盖 · 连续覆盖至 ${Number(cell.coveredThrough.slice(-2))} 日` + (cell.cutoffDate ? ' · 最晚记录 ' + cell.cutoffDate : '');
+  }
   if (cell.status === 'partial') return cell.cutoffDate ? `部分覆盖 · 截至 ${cell.cutoffDate}` : '部分覆盖';
   return '待核实';
 }
@@ -48,7 +51,7 @@ function deltaValue(change, metric) {
 
 export function comparisonDrill(label, periods) {
   return { label, periods: periods.filter(([, cell]) => cell).map(([month, cell]) => ({
-    month, status: cell.status, cutoffDate: cell.cutoffDate, accounts: cell.accounts ?? [],
+    month, status: cell.status, cutoffDate: cell.cutoffDate, coveredThrough: cell.coveredThrough, accounts: cell.accounts ?? [],
     transactionIds: cell.transactionIds ?? [], duplicateCount: cell.duplicateCount ?? 0,
     balances: cell.balances ?? [], holdings: cell.holdings ?? [],
   })) };

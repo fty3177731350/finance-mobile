@@ -4,6 +4,39 @@ export const assetClassLabels = {
   loan_liability: '中长期负债', other_liability: '其他负债',
 };
 
+export function adjacentMonth(month, offset) {
+  if (!/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/u.test(month)) return null;
+  const index = Number(month.slice(0, 4)) * 12 + Number(month.slice(5)) - 1 + offset;
+  if (!Number.isInteger(index) || index < 12 || index >= 10000 * 12) return null;
+  return `${String(Math.floor(index / 12)).padStart(4, '0')}-${String(index % 12 + 1).padStart(2, '0')}`;
+}
+
+export function overviewFlow(overview, manual = false) {
+  return (!manual && overview?.recentFlow) || overview?.flow;
+}
+
+export function overviewDrill(overview, key, manual = false) {
+  const flow = overviewFlow(overview, manual);
+  const labels = { income: '个人收入', expense: '个人净支出', surplus: '个人净结余', budget: '预算占用明细' };
+  if (!flow || !Object.hasOwn(labels, key)) return null;
+  const ids = key === 'income' ? flow.incomeTransactionIds : key === 'surplus' ?
+    [...flow.incomeTransactionIds, ...flow.expenseTransactionIds] : flow.expenseTransactionIds;
+  return { label: labels[key], month: flow.month, cell: { ...flow.coverage, transactionIds: ids } };
+}
+
+export function savingsDifference(savings, format) {
+  if (savings.differenceCents == null) return savings.targetCents == null && savings.targetRate != null ?
+    '收入非正，比例目标不适用' : null;
+  const value = savings.differenceCents;
+  return value === 0 ? '与目标相同' : (value > 0 ? '高于目标 ' : '低于目标 ') + format(Math.abs(value));
+}
+
+export function fxDisclosure(row) {
+  if (!row.currency || row.currency === 'CNY') return null;
+  return row.foreignCost == null ? '成本采用登记的人民币金额，市值按参考汇率折算，汇兑损益暂未单列。' :
+    '人民币成本按当前参考汇率折算，汇兑损益暂未单列。';
+}
+
 export function holdingQuoteFields(row, privacy = false) {
   if (privacy) return ['平台或机构', '估值币种', '原币市值', '原币成本', '参考单价', '人民币折算汇率'].map(label => [label, '••••']);
   const currency = row.currency ?? 'CNY';
@@ -11,7 +44,8 @@ export function holdingQuoteFields(row, privacy = false) {
     ...(row.foreignMarketValue != null ? [['原币市值', `${row.foreignMarketValue} ${currency}`]] : []),
     ...(row.foreignCost != null ? [['原币成本', `${row.foreignCost} ${currency}`]] : []),
     ...(row.unitPrice != null ? [['参考单价', `${row.unitPrice} ${currency}`]] : []),
-    ...(row.fxRate != null ? [['人民币折算汇率', `1 ${currency} = ${row.fxRate} CNY`]] : [])];
+    ...(row.fxRate != null ? [['人民币折算汇率', `1 ${currency} = ${row.fxRate} CNY`]] : []),
+    ...(fxDisclosure(row) ? [['折算口径', fxDisclosure(row)]] : [])];
 }
 
 export const researchMarkets = { cn_etf: 'A 股 / ETF', cn_fund: '场外基金', global_equity: '美股 / 港股', bond_cash: '固收 / 货基', other: '其他' };
@@ -22,12 +56,13 @@ const percent = (value, privacy) => value == null ? '—' : privacy ? '•••
 
 export function trendTable(trends, { amount, ratio, privacy = false }) {
   const months = value => value == null ? '—' : privacy ? '••••' : value.toFixed(2);
+  const observed = value => value == null ? '缺资料' : amount(value);
   return {
     headers: ['月份', '收入', '支出', '收支结余', '日常净现金流', '结余率', '已核实总资产', '独立持仓市值',
       '综合总资产', '已核实总负债', '综合净资产', '已核实流动资产', '应急金覆盖月数'],
-    rows: (trends ?? []).map(row => [row.month, amount(row.incomeCents), amount(row.expenseCents), amount(row.netCents),
-      amount(row.dailyNetCashFlowCents), ratio(row.savingsRate), amount(row.verifiedAssetCents), amount(row.independentHoldingCents),
-      amount(row.totalAssetsCents), amount(row.verifiedLiabilityCents), amount(row.netWorthCents), amount(row.verifiedLiquidAssetCents),
+    rows: (trends ?? []).map(row => [row.month, observed(row.incomeCents), observed(row.expenseCents), observed(row.netCents),
+      observed(row.dailyNetCashFlowCents), ratio(row.savingsRate), amount(row.verifiedAssetCents), amount(row.independentHoldingCents),
+      amount(row.totalAssetsCents), amount(row.verifiedLiabilityCents), observed(row.netWorthCents), amount(row.verifiedLiquidAssetCents),
       months(row.emergencyCoverageMonths)]),
   };
 }
@@ -37,16 +72,18 @@ export const cashFrequencies = { monthly: '每月', quarterly: '每季', yearly:
 export function forecastView(forecast, items, { amount, privacy = false }) {
   const money = value => privacy ? '••••' : value == null ? '待核实' : amount(value);
   const pending = forecast.startingBalanceStatus === 'partial' || forecast.startingLiquidCents == null;
+  const unmodeled = forecast.expensesModeled === false || forecast.expensesModeled == null && !items?.length;
   const initial = forecast.startingBalanceStatus === 'partial' && !privacy ? amount(forecast.startingLiquidCents) + '（部分账户已核实）' : money(forecast.startingLiquidCents);
   return {
     fields: [['起始月份', forecast.baseMonth], ['起始已核实流动资产', initial],
       ['应急金目标', money(forecast.emergencyTargetCents)],
-      ['最低流动资金', pending || privacy ? money(null) : `${forecast.lowestLiquidMonth} · ${money(forecast.lowestLiquidCents)}`],
-      ['首次资金缺口', privacy ? '••••' : pending ? '待核实' : forecast.firstShortfallMonth ?? '未来 12 个月内无缺口'],
+      ['最低流动资金', pending || privacy || unmodeled ? money(null) : `${forecast.lowestLiquidMonth} · ${money(forecast.lowestLiquidCents)}`],
+      ['首次资金缺口', privacy ? '••••' : unmodeled ? '未来支出尚未建模' : pending ? '待核实' : forecast.firstShortfallMonth ?? '已录入计划内未见缺口'],
       ['留足应急金后当前可自由支配金额', money(forecast.freelyAvailableCents)]],
     headers: ['月份', '预计流入', '预计流出', '净变动', '预计期末流动资金', '较应急金目标差额', '资金状态'],
     rows: forecast.months.map(row => [row.month, money(row.inflowCents), money(row.outflowCents), money(row.netCents),
-      money(row.endingLiquidCents), money(row.emergencyDeltaCents), privacy ? '••••' : pending ? '待核实' : row.hasShortfall ? '资金缺口' :
+      money(unmodeled ? null : row.endingLiquidCents), money(unmodeled ? null : row.emergencyDeltaCents),
+      privacy ? '••••' : unmodeled ? '未来支出尚未建模' : pending ? '待核实' : row.hasShortfall ? '资金缺口' :
         row.belowEmergency ? '低于应急金目标' : row.belowEmergency === null ? '应急金目标待设' : '达到应急金目标']),
     items: (items ?? []).map((row, index) => ({
       id: row.id, title: privacy ? `计划项 ${index + 1}` : row.name, note: privacy ? '' : row.note,
@@ -163,11 +200,12 @@ export function planningSections(diagnostics, portfolio, { amount, ratio, privac
     `月均样本 ${emergency.basisMonths.length} 个月（${emergency.basisMonths.join('、')}）${emergency.sampleStatus === 'estimated' ? ' · 暂估' : ''}` : '近 3 个月暂无支出记录';
   const pending = emergency.pendingAccounts.length;
   const coverageNote = pending ? `有 ${pending} 个流动账户待核实或仅有推算余额，当前覆盖月数暂未计入这些账户。${privacy ? '' : ` ${emergency.pendingAccounts.join('、')}`}` : '';
+  const targetNote = ['个人净负担口径', diagnostics.targetLabel].filter(Boolean).join(' · ');
   const sections = [
-    { title: '月度预算', fields: budgetFields(budget), children: budget.categories.map((row, index) => ({
+    { title: '月度预算', note: targetNote, fields: budgetFields(budget), children: budget.categories.map((row, index) => ({
       title: `${privacy ? `分类 ${index + 1}` : row.category}${row.overBudgetCents > 0 ? ' · 超支' : ''}`, fields: budgetFields(row),
     })) },
-    { title: '储蓄率', fields: [['实际结余率', ratio(savings.actualRate)], ['目标储蓄率', ratio(savings.targetRate)],
+    { title: '储蓄率', note: targetNote, fields: [['实际结余率', ratio(savings.actualRate)], ['目标储蓄率', ratio(savings.targetRate)],
       ['实际结余', money(savings.actualCents)], ['目标储蓄额', money(savings.targetCents)], ['较目标差额', money(savings.differenceCents)]] },
     { title: '应急金', fields: [['已核实流动资产', emergency.liquidCents == null ? '待核实' : amount(emergency.liquidCents)], ['基准月支出', money(emergency.baseCents)],
       ['基准来源', basis], ['可覆盖', emergency.coverageMonths == null ? '待核实' : months(emergency.coverageMonths)], ['目标覆盖', months(emergency.targetMonths)],
@@ -258,9 +296,13 @@ export function coreAssets(data, latestPortfolio, privacy = false) {
   const balance = data.reports?.balance ?? {};
   const portfolio = data.portfolio ?? data.reports?.portfolio;
   const visible = source => (source?.holdings ?? []).filter(item => !item.archivedAt && !item.walletBalance);
-  const selected = visible(portfolio);
-  const holdings = selected.length ? selected : visible(latestPortfolio);
-  const fallback = !selected.length && holdings.length > 0;
+  // The selected portfolio was already resolved by holdingsAtDate on the ledger.
+  // The current portfolio may only appear in a separate reference section.
+  const month = data.month ?? data.reports?.coverage?.month;
+  const holdings = visible(portfolio).filter(row => !month || row.valuationDate?.slice(0, 7) <= month);
+  const latest = visible(latestPortfolio);
+  const latestDate = latest.map(row => row.valuationDate).filter(Boolean).sort().at(-1);
+  const reference = month && latestDate?.slice(0, 7) > month ? { date: latestDate, holdings: latest } : null;
   const banks = (balance.assets ?? []).filter(item => item.assetClass === 'bank_deposit' && item.balanceRole === 'tracked');
   const liabilities = (balance.liabilities ?? []).filter(item => item.balanceRole !== 'channel_only');
   const groups = [
@@ -273,7 +315,7 @@ export function coreAssets(data, latestPortfolio, privacy = false) {
     const group = groups.find(row => row.kinds.includes(item.assetClass));
     if (!group) continue;
     group.rows.push({ name: item.name, platform: item.platform, status: 'valued', cents: item.marketValueCents,
-      included: item.includeInNetWorth !== false, date: item.valuationDate,
+      included: item.includeInNetWorth !== false, date: item.valuationDate, fxNote: fxDisclosure(item),
       native: item.foreignMarketValue != null && item.currency && item.currency !== 'CNY' ?
         `${item.foreignMarketValue} ${item.currency}` : null, profitCents: item.profitCents, returnRate: item.returnRate });
   }
@@ -281,7 +323,6 @@ export function coreAssets(data, latestPortfolio, privacy = false) {
     const included = group.rows.filter(row => row.included && Number.isFinite(row.cents));
     group.cents = included.length ? included.reduce((sum, row) => sum + row.cents, 0) : null;
   }
-  return { groups: groups.filter(group => group.rows.length), liabilities,
-    totalCents: groups.some(group => group.cents != null) ? groups.reduce((sum, group) => sum + (group.cents ?? 0), 0) : null,
-    fallbackDate: fallback ? holdings.map(row => row.valuationDate).filter(Boolean).sort().at(-1) ?? latestPortfolio.valuationDate : null };
+  return { month, groups: groups.filter(group => group.rows.length), liabilities, reference,
+    totalCents: groups.some(group => group.cents != null) ? groups.reduce((sum, group) => sum + (group.cents ?? 0), 0) : null };
 }

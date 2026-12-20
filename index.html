@@ -34,6 +34,16 @@
       <span class="status" id="offline" role="status">正在准备离线文件…</span>
       <span class="status" id="snapshot-status" hidden></span>
     </div>
+    <div class="wrap controls" id="ledger-controls" hidden>
+      <div class="month-control" id="month-wrap" role="group" aria-label="切换月份">
+        <button type="button" id="month-prev" aria-label="上个月">&lt;</button>
+        <label class="sr-only" for="month">选择月份</label><select id="month"></select>
+        <button type="button" id="month-next" aria-label="下个月">&gt;</button>
+      </div>
+      <button class="control" id="privacy" type="button" aria-pressed="false">隐私</button>
+      <button class="control" id="lock" type="button">锁定</button>
+      <span id="coverage-status" role="status"></span>
+    </div>
   </header>
   <main class="wrap" id="main" tabindex="-1">
     <section id="locked" class="unlock-card" aria-labelledby="unlock-heading">
@@ -49,12 +59,6 @@
       </form>
     </section>
     <section id="unlocked" hidden aria-label="月度账本">
-      <div class="controls">
-        <label class="sr-only" for="month">月份</label>
-        <select id="month"></select>
-        <button class="control" id="privacy" type="button" aria-pressed="false">隐私模式</button>
-        <button class="control" id="lock" type="button">锁定</button>
-      </div>
       <div id="view"></div>
     </section>
   </main>
