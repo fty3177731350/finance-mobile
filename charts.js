@@ -4,7 +4,7 @@
 // colours only with CSS classes: no style attributes, inline scripts or event attributes.
 // In privacy mode every chart returns the same data-independent placeholder.
 
-import { assetClassLabels, coreAssets, overviewFlow, primaryCategories, savingsDifference, traitLabels, transactionMoment } from './finance-views.js';
+import { assetClassLabels, coreAssets, overviewFlow, primaryCategories, reviewText, savingsDifference, traitLabels, transactionMoment } from './finance-views.js';
 import { coverageLabel } from './comparison-views.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -480,7 +480,7 @@ export function forecastChart(forecast, { amount = defaultAmount, privacy = fals
   if (forecast?.expensesModeled === false) return emptyChart('forecast', title, '未来支出尚未建模，暂无法判断资金缺口。');
   const months = (Array.isArray(forecast?.months) ? forecast.months : []).filter(row => row && /^\d{4}-\d{2}$/u.test(row.month)).slice(0, MAX_SLOTS);
   if (!months.length) return emptyChart('forecast', title, '暂无可预测的月份。');
-  const pending = forecast.startingBalanceStatus === 'partial' || !finite(forecast.startingLiquidCents);
+  const pending = forecast.pending || forecast.startingBalanceStatus === 'partial' || !finite(forecast.startingLiquidCents);
   const slot = 40;
   const width = months.length * slot;
   const height = 160;
@@ -499,10 +499,10 @@ export function forecastChart(forecast, { amount = defaultAmount, privacy = fals
       h('title', {}, `${row.month} 预计净变动 ${signedAmount(row.netCents, amount)}`)));
     });
     return frame('forecast', title, {
-      subtitle: `${labels[0]} 至 ${labels.at(-1)} · 起点待核实`,
+      subtitle: `${labels[0]} 至 ${labels.at(-1)} · ${forecast.pending ? '前提待补' : '起点待核实'}`,
       body: plot({ width, height, low, high, months: labels, svgChildren: children, label: '未来 12 个月预计月度净现金流' }),
       legend: [['income', '预计净流入'], ['expense', '预计净流出']],
-      note: forecast.startingBalanceStatus === 'partial' ? '起点仅含部分已核实账户，暂按月度净现金流展示；核实全部流动账户后显示资金走势。' :
+      note: forecast.pending ? forecast.notice : forecast.startingBalanceStatus === 'partial' ? '起点仅含部分已核实账户，暂按月度净现金流展示；核实全部流动账户后显示资金走势。' :
         '起点流动资产待核实，暂按月度净现金流展示；核实余额后显示资金走势与应急金红线。',
     });
   }
@@ -533,15 +533,16 @@ export function forecastChart(forecast, { amount = defaultAmount, privacy = fals
   const shortfall = months.find(row => row.hasShortfall === true || (finite(row.endingLiquidCents) && row.endingLiquidCents < 0));
   const below = months.filter(row => row.belowEmergency === true || (target != null && finite(row.endingLiquidCents) && row.endingLiquidCents < target)).length;
   const unknownTargetStatus = target != null && months.some(row => !finite(row.endingLiquidCents) || row.belowEmergency === null);
-  const note = shortfall ? `首次资金缺口 ${shortfall.month}，请提前安排资金。` :
+  const note = shortfall ? `首次资金缺口 ${forecast.firstShortfallDate ?? shortfall.month}，请提前安排资金。` :
+    forecast.basis === 'daily' ? (below ? `有 ${below} 个月日内低于安全底线。` : '在已录入的计划内，预计日内水位均符合安全底线。') :
     below ? `有 ${below} 个月低于应急金目标${hasMissing ? '（另有部分月份资料不足）' : ''}。` :
     target == null ? (hasMissing ? '部分预测月份资料不足，且尚未设定应急金目标。' : '尚未设定应急金目标。') :
     !completeHorizon || unknownTargetStatus ? '预测资料不足，尚无法确认未来 12 个月均满足应急金目标。' :
     '未来 12 个月均不低于应急金目标。';
   return frame('forecast', title, {
-    subtitle: lowest ? `最低 ${lowest.month} · ${amount(lowest.endingLiquidCents)}` : null,
+    subtitle: lowest ? `${forecast.basis === 'daily' ? '月末最低' : '最低'} ${lowest.month} · ${amount(lowest.endingLiquidCents)}` : null,
     body: plot({ width, height, low, high, months: labels, svgChildren: children, highlight: lowest?.month, label: '未来 12 个月预计期末流动资金' }),
-    legend: [['forecast', '预计期末流动资金'], ...(target != null ? [['emergency', `应急金目标 ${amount(target)}`]] : [])],
+    legend: [['forecast', '预计期末流动资金'], ...(target != null ? [['emergency', `${forecast.basis === 'daily' ? '安全底线' : '应急金目标'} ${amount(target)}`]] : [])],
     note,
   });
 }
@@ -615,13 +616,21 @@ const covered = report => report?.isBaseline ? span('signal-pill', '首月基准
 const pane = (className, ...children) => h('section', { class: 'signal-pane ' + className }, children);
 const maskedPanel = () => h('div', { class: 'chart-masked signal-masked', 'aria-hidden': 'true' }, span('mask-line'), span('mask-line'));
 const icons = {
-  income: 'M4 4h16v16H4z M8 14l3-4 3 2 3-5 M8 17h8',
-  balance: 'M12 3v18 M5 21h14 M3 7l9-3 9 3 M5 7l-3 8q3 3 6 0L5 7 M19 7l-3 8q3 3 6 0l-3-8',
-  cashFlow: 'M3 7h17l-4-4 M21 17H4l4 4 M3 11h6 M15 13h6',
-  impact: 'M4 6h16 M12 2v4 M7 6v8 M12 6v12 M17 6v5 M5 14h4 M10 18h4 M15 11h4 M12 18v4',
-  arrow: 'M5 12h14m-6-6 6 6-6 6', bank: 'M3 8l9-5 9 5H3z M6 11v6 M12 11v6 M18 11v6 M3 20h18',
-  wallet: 'M20 7H4V5l13-2v4 M4 7v12h16V7 M20 11h-5v4h5', fund: 'M12 21V10 M12 15Q2 14 3 5q8 0 9 10 M12 11q0-9 9-8 0 8-9 8',
-  less: 'M5 5l14 14M6 19h13V6', more: 'M5 19 19 5M6 5h13v13',
+  calendar: 'M4.5 6.5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2v-11z M4.5 10h15 M8.5 3v3.5 M15.5 3v3.5 M8.5 13.5h2 M13.5 13.5h2.5 M8.5 16.5h2',
+  merchants: 'M3.5 10l2-5.5h13l2 5.5 M3.5 10q2 3.8 4.8 0 3.7 3.8 7.4 0 2.8 3.8 4.8 0 M5.5 13v6.5h13V13 M10 19.5v-4.5h4v4.5',
+  insights: 'M12 3.5a8.5 8.5 0 1 0 8.5 8.5H12V3.5z M15 3.5v5.5h5.5a5.5 5.5 0 0 0-5.5-5.5z',
+  yearReview: 'M5.5 4h10l3 3v12.5a1.5 1.5 0 0 1-1.5 1.5H7a1.5 1.5 0 0 1-1.5-1.5V4z M8.5 9.5h4 M8.5 13.5h7 M8.5 17h5',
+  attribution: 'M3.5 19.5h17 M5.5 16.5v-5h3.5v5 M10.2 9.5h3.6v4h-3.6z M15 4.5h3.5v5H15z',
+  income: 'M4.5 5.5a1.5 1.5 0 0 1 1.5-1.5h12a1.5 1.5 0 0 1 1.5 1.5v13a1.5 1.5 0 0 1-1.5 1.5H6a1.5 1.5 0 0 1-1.5-1.5v-13z M8 14l2.8-3.5 2.7 2 3-4.5 M8 17h8',
+  balance: 'M12 3.5v17 M5.5 20.5h13 M3.5 7.5l8.5-3 8.5 3 M5.5 7.5l-2.5 7.2q2.7 2.8 5.4 0L5.5 7.5 M18.5 7.5l-2.7 7.2q2.7 2.8 5.4 0l-2.7-7.2',
+  cashFlow: 'M4 7.5h15.5l-3.8-3.8 M20 16.5H4.5l3.8 3.8 M4 11.5h5.5 M14.5 12.5H20',
+  impact: 'M4.5 6.5h15 M12 2.5v4 M7.5 6.5v7.5 M12 6.5v11.5 M16.5 6.5v5 M5.5 14h4 M10 18h4 M14.5 11.5h4 M12 18v3.5',
+  arrow: 'M5 12h14m-5.5-5.5L19 12l-5.5 5.5',
+  bank: 'M3.5 8.5 12 4l8.5 4.5H3.5z M6.5 11.5v6 M12 11.5v6 M17.5 11.5v6 M3.5 20h17',
+  wallet: 'M19.5 7.5H4.5V5.8l12.5-2v3.7 M4.5 7.5v10.5a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5V7.5 M19.5 11.5h-4.5v3.6h4.5',
+  fund: 'M12 20.5v-10 M12 15Q3 14 3.5 5.5q7.5 0 8.5 9.5 M12 11.5q.5-8.5 8.5-7.5-.5 7.5-8.5 7.5',
+  less: 'M6 6l12 12M7 18h11V7',
+  more: 'M6 18 18 6M7 6h11v11',
 };
 export function signalIcon(key) {
   return h('svg', { class: 'signal-icon', viewBox: '0 0 24 24', 'aria-hidden': 'true', focusable: 'false' },
@@ -663,7 +672,7 @@ function savingsGauge(rate) {
 const overviewButton = (key, className, ...children) => h('button', { class: 'overview-button ' + className,
   type: 'button', 'data-overview': key, 'data-anchor-key': 'overview:' + key }, children);
 
-export function overviewPanel(overview, { amount = defaultAmount, manual = false, privacy = false, today } = {}) {
+export function overviewPanel(overview, { amount = defaultAmount, manual = false, privacy = false, today, prediction } = {}) {
   if (privacy) return maskedPanel();
   if (!overview) return pane('overview-empty', note('请同步新版快照以查看概览。'));
   const { assets, cash, action, month, latestActiveMonth } = overview;
@@ -686,6 +695,7 @@ export function overviewPanel(overview, { amount = defaultAmount, manual = false
   const assetNotes = [!assets.liabilityRegistered && '负债尚未登记',
     assets.estimatedCount && `${assets.estimatedCount} 项推算或沿用估值`, assets.unverifiedCount && `${assets.unverifiedCount} 项金额待补`].filter(Boolean);
   return h('div', { class: 'overview-command', 'data-enter': true },
+    prediction,
     pane('overview-assets asset-hero',
       overviewButton('assets', 'overview-figure', span('signal-heading', strong('hero-label', '已登记净资产'), signalIcon('arrow')),
         strong('hero-value ' + direction(assets.netWorthCents), amount(assets.netWorthCents)),
@@ -705,7 +715,7 @@ export function overviewPanel(overview, { amount = defaultAmount, manual = false
       ] : note('本月暂无有效收支记录，结余与储蓄率暂不计算。'),
       latestActiveMonth && latestActiveMonth !== month && overviewButton('latest', 'overview-jump',
         (isRecent ? '查看 ' : '返回最近收支月 ') + latestActiveMonth, signalIcon('arrow'))),
-    pane('overview-budget', title('预算占用', span('signal-label', flow.month + ' · ' + flow.targetLabel)),
+    prediction ? null : pane('overview-budget', title('预算占用', span('signal-label', flow.month + ' · ' + flow.targetLabel)),
       overviewButton('budget', 'budget-detail', span('signal-spread', span('signal-label', '个人净负担'),
         strong('signal-number ' + budgetTone, !available ? '缺资料' : budget.limitCents == null ? '未设预算' :
           budget.limitCents === 0 ? '零预算' : pct(budget.usageRate))),
@@ -715,7 +725,8 @@ export function overviewPanel(overview, { amount = defaultAmount, manual = false
             '剩余 ' + amount(budget.remainingCents)))),
       h('div', { class: 'overview-time' }, span('signal-spread', span('signal-label', '日历进度'), strong('', progressLabel)),
         meter(elapsed, progress.days, 'ice', '日历进度 ' + progressLabel))),
-    pane('overview-focus', overviewButton('action', 'overview-action',
+    pane('overview-focus', prediction && overviewButton('budget', 'overview-jump', '查阅预算占用流水', signalIcon('arrow')),
+      overviewButton('action', 'overview-action',
       span('signal-heading', strong('hero-label', action.kind === 'impact' ? '消费风铃' : '优先核对'), signalIcon('arrow')),
       strong('action-text', action.text),
       span('signal-label', [month, currentStatus, action.signal, action.sameDays && `对比前 ${action.sameDays} 天`].filter(Boolean).join(' · ')))));
@@ -735,7 +746,8 @@ export function overviewEvidence(overview, key, { amount = defaultAmount, privac
   return pane('overview-evidence', title('已登记净资产', amount(assets.netWorthCents)),
     assets.date && note('截至 ' + assets.date),
     assets.evidence.map(row => item(row.name, row.amountCents,
-      [row.side === 'liability' ? '负债' : '资产', row.asOfDate, sources[row.source], status[row.status]].filter(Boolean).join(' · '))),
+      [row.side === 'liability' ? '负债' : '资产', row.asOfDate, sources[row.source], status[row.status],
+        row.parts?.length > 1 && '含 ' + row.parts.map(p => p.name + ' ' + amount(p.amountCents)).join(' + ')].filter(Boolean).join(' · '))),
     !assets.liabilityRegistered && note('负债尚未登记'), !assets.evidence.length && note('本月尚无资产依据。'));
 }
 
@@ -812,19 +824,23 @@ export function monthlyChange(comparison, { privacy = false, amount = defaultAmo
       sample.sameAccountScope === false && '账户范围不同'].filter(Boolean).join(' · ')));
 }
 
-export function categoryPanel(data, { privacy = false, amount = defaultAmount, type = 'expense', comparison } = {}) {
+export function categoryPanel(data, { privacy = false, amount = defaultAmount, type = 'expense', comparison, basis = 'original' } = {}) {
   if (privacy) return maskedPanel();
   comparison ??= data.comparison;
-  const rows = primaryCategories(data, type);
   const expense = type === 'expense';
-  const changes = new Map((comparison?.modes.original.rows ?? []).map(row => [row.key, row.change]));
+  const net = expense && basis === 'net' && data.reports?.spending?.net;
+  const rows = net ? net.categories.map(row => ({ ...row, netExpenseCents: row.amountCents, avgCents: row.averageCents })) :
+    primaryCategories(data, type);
+  const pick = net ? 'netExpense' : type;
+  const changes = new Map((comparison?.modes[net ? 'net' : 'original'].rows ?? []).map(row => [row.key, row.change]));
   return h('div', { class: 'category-layout' },
-    categoryShareChart(rows, { amount, type, title: expense ? '支出占比' : '收入占比' }),
+    categoryShareChart(rows, { amount, type: pick, title: net ? '个人净支出占比' : expense ? '支出占比' : '收入占比' }),
+    net && rows.some(row => row.amountCents < 0) && note('上图仅列净支出为正的分类。回款超过支出的分类见下方明细。'),
     pane('category-list', title(expense ? '支出明细' : '收入明细', covered(data.reports)),
       !rows.length && note('本月还没有相应的流水。'),
       rows.map((row, index) => {
         const change = expense && !comparison?.isBaseline ? shownChange(changes.get('expense:' + row.name)) : null;
-        return clickRow('primary-item', `${type}:${index}`, span(`category-marker tone-${index % 6}`),
+        return clickRow('primary-item', `${pick}:${index}`, span(`category-marker tone-${index % 6}`),
           span('category-copy', strong('', row.name),
             span('signal-label', `${row.count} 笔 · ${pct(row.share)} · 均笔 ${amount(row.avgCents)}`),
             change?.amountCents != null ? span('signal-label', change.sameDays ? `前 ${change.sameDays} 天较上月同期 ` :
@@ -838,7 +854,7 @@ export function transactionLine(row, { privacy = false, amount = defaultAmount, 
   if (privacy) return maskedPanel();
   const transfer = row.kind === 'transfer';
   const marks = [row.manual && '补录', row.referenceOnly ? '仅对账参考' : row.excluded ? '已排除' : row.phaseAction === 'edit' && '已修正',
-    flagged && '疑似重复'].filter(Boolean);
+    flagged && '疑似重复', reviewText(row.review), row.splits?.length && '已拆分'].filter(Boolean);
   return h('li', {}, h('button', { type: 'button', class: 'transaction-line', 'data-transaction': row.id },
     span('transaction-copy', span('transaction-time', transactionMoment(row)),
       strong('', row.description || row.merchant || row.category || '流水记录'),
@@ -929,7 +945,7 @@ function chimeMark() {
 export function impactTeaser(impact, { privacy = false } = {}) {
   if (privacy) return maskedPanel();
   const lead = impact?.clusters.find(row => row.key === impact.dominant);
-  return h('button', { type: 'button', class: 'impact-teaser signal-pane', 'data-open-impact': true },
+  return h('button', { type: 'button', class: 'impact-teaser signal-pane', 'data-open-impact': true, 'data-anchor-key': 'teaser' },
     span('teaser-content', span('signal-heading', strong('violet', '本月消费风铃'), signalIcon('arrow')),
       strong('teaser-verdict', impact?.verdict ?? '同步最新账本后，查看生活节奏。'),
       lead && span('signal-tags', span('signal-pill violet', lead.label), span('signal-label', lead.comparison.label))),
@@ -1083,14 +1099,14 @@ export function personalPlanPanel(data, { amount = defaultAmount, privacy = fals
         less && cues.length ? [note('可以先回看这些常买的可选项目'), cues.map(entry => h('div', { class: 'cue-row' },
           strong('', entry.name), span('signal-label', `${entry.count} 笔`), amountTone(entry.cents, 'amber', amount)))] :
           note(less ? '先选一项想减少的日常开销，给它一个月度上限。' : '选一件值得多投入的事，留出时间或预算，月底回看它带来的改变。'),
-        note(desktop ? '在上方添加项目，关联分类后会显示本月进度。' :
-          `在电脑端「财务规划」录入你想${less ? '少花' : '多花'}的项目，自动同步到这里。`),
+        note(desktop ? '在下方编辑规划，关联分类后会显示本月进度。' :
+          `在电脑端「未来」录入你想${less ? '少花' : '多花'}的项目，完成同步后在这里查看。`),
       ]);
   }
   const reserve = emergency.coverageMonths;
   const difference = savingsDifference(savings, amount);
   return h('div', { class: 'personal-plan' },
-    note(['个人净负担口径', plan.targetLabel, plan.forecast?.notice].filter(Boolean).join(' · ')),
+    note(['个人净负担口径', plan.targetLabel, plan.effectiveMonth && plan.effectiveMonth + ' 起生效', plan.forecast?.notice].filter(Boolean).join(' · ')),
     title('短期行动清单', span('signal-pill ice', personal.shortTermHorizon || '未来 1–3 个月')),
     h('div', { class: 'action-columns' }, actions(true), actions(false)),
     pane('goals', title('长期结余目标'), personal.longTermNote && h('p', { class: 'plan-declaration' }, personal.longTermNote),
@@ -1119,10 +1135,12 @@ export function coreAssetsPanel(data, latestPortfolio, { amount = defaultAmount,
     group.cents != null && amountTone(group.cents, tones[group.key], amount)), group.rows.map(row =>
     h('article', { class: 'asset-line' }, h('div', { class: 'asset-copy' }, strong('', row.name),
       span('signal-label', [row.platform && row.platform !== row.name && row.platform, row.date, statuses[row.status],
-        row.status === 'valued' && !row.included && '仅跟踪 · 未计入'].filter(Boolean).join(' · ')),
-      row.fxNote && span('signal-label', row.fxNote)),
+        row.status === 'valued' && !row.included && '仅跟踪 · 未计入',
+        row.parts?.length > 1 && '含 ' + row.parts.map(p => p.name + ' ' + amount(p.cents)).join(' + ')].filter(Boolean).join(' · ')),
+      row.fxNote && span('signal-label', row.fxNote),
+      row.fxFields?.map(([label, value]) => span('signal-label fx-field', label + ' ' + value))),
     h('div', { class: 'asset-numbers' }, row.native && strong(tones[group.key], row.native), amountTone(row.cents, '', amount),
-      finite(row.profitCents) ? span(direction(row.profitCents), '浮盈亏 ', signedAmount(row.profitCents, amount),
+      finite(row.profitCents) ? span(direction(row.profitCents), row.referenceProfit ? '参考浮盈亏 ' : '浮盈亏 ', signedAmount(row.profitCents, amount),
         finite(row.returnRate) ? ' · ' + pct(row.returnRate) : '') : null))))));
   return h('div', { class: 'core-assets' },
     pane('asset-hero', title('核心资产总览', month && span('signal-pill ice', month + ' 月末口径')),
@@ -1143,4 +1161,104 @@ export function coreAssetsPanel(data, latestPortfolio, { amount = defaultAmount,
       note(`各项按最近估值列示，不计入 ${month} 的历史合计。`),
       assetList(coreAssets({ portfolio: reference }).groups)),
     note('日常零钱（支付宝余额宝、微信）单独在「月结」页查看。'));
+}
+
+export function calendarDays(data) {
+  const { month, reports = {} } = data;
+  const first = new Date(month + '-01T00:00:00Z');
+  const last = new Date(first);
+  last.setUTCMonth(last.getUTCMonth() + 1, 0);
+  const coverage = reports.coverage ?? data.coverage ?? {};
+  const covered = new Set(coverage.coveredDates ?? []);
+  const chainDates = new Set((reports.lifeImpact ?? data.lifeImpact)?.stats?.chainDates ?? []);
+  const transactions = new Map();
+  for (const row of data.transactions ?? []) {
+    if (row.excluded || row.referenceOnly || row.kind === 'transfer' || !row.date?.startsWith(month + '-')) continue;
+    const net = row.netExpenseCents ?? (row.amountCents < 0 || row.expenseOffset ? -row.amountCents : 0);
+    const totals = transactions.get(row.date) ?? { spentCents: 0, recoveryCents: 0 };
+    if (net > 0) totals.spentCents += net;
+    else totals.recoveryCents -= net;
+    transactions.set(row.date, totals);
+  }
+  const sorted = [...transactions.values()].map(row => row.spentCents).filter(Boolean).sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  const median = !sorted.length ? 0 : sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+  return Array.from({ length: last.getUTCDate() }, (_, i) => {
+    const date = month + '-' + String(i + 1).padStart(2, '0');
+    const { spentCents = 0, recoveryCents = 0 } = transactions.get(date) ?? {};
+    const verified = coverage.status === 'complete' || covered.has(date) || date <= coverage.coveredThrough;
+    const level = !spentCents ? verified ? 'zero' : 'missing' : spentCents < 5000 ? 'low' : spentCents < 20000 ? 'medium' : 'high';
+    return { date, day: i + 1, level, verified, spentCents, recoveryCents, netCents: spentCents - recoveryCents,
+      chain: chainDates.has(date), exceptional: spentCents >= 100000 || (spentCents >= 20000 && spentCents >= median * 3) };
+  });
+}
+
+export function spendingCalendar(data, { amount = defaultAmount, privacy = false } = {}) {
+  if (privacy) return maskedPanel();
+  const days = calendarDays(data);
+  const blank = (new Date(data.month + '-01T00:00:00Z').getUTCDay() + 6) % 7;
+  const labels = { missing: '未覆盖', zero: '零支出', low: '低', medium: '中', high: '高' };
+  const total = days.reduce((sum, day) => sum + day.netCents, 0);
+  const observed = days.some(day => day.verified || day.spentCents || day.recoveryCents);
+  const basis = days.every(day => day.verified) ? '个人净支出 ' : '已记录净支出 ';
+  return pane('spending-calendar', title('消费日历', span('signal-label', data.month + ' · ' + (observed ? basis + amount(total) : '暂无支出覆盖'))),
+    h('div', { class: 'calendar-matrix', role: 'group', 'aria-label': '按日查看流水' },
+      [...'一二三四五六日'].map(text => span('calendar-weekday', '周' + text)),
+      Array.from({ length: blank }, () => h('span', { 'aria-hidden': 'true' })),
+      days.map(day => {
+        const label = [day.date, labels[day.level], day.spentCents ? '消费 ' + amount(day.spentCents) : '',
+          day.recoveryCents ? '回款 ' + amount(day.recoveryCents) : '', day.chain && '连环消费', day.exceptional && '异常高额',
+          !day.verified && '覆盖待核实'].filter(Boolean).join(' · ');
+        return h('button', { type: 'button', class: 'calendar-cell level-' + day.level + (day.chain ? ' chain-day' : '') +
+          (day.exceptional ? ' exceptional-day' : ''), 'aria-label': label, title: label,
+          'data-pick': 'day:' + day.date, 'data-anchor-key': 'day:' + day.date },
+          span('calendar-number', String(day.day)),
+          span('calendar-tone', day.level === 'missing' ? '—' : day.level === 'zero' ? '0' : labels[day.level]),
+          span('calendar-sum', day.spentCents ? amount(day.spentCents) : day.level === 'missing' ? '未覆盖' : '零支出'),
+          (day.chain || day.exceptional || day.recoveryCents > 0) && span('calendar-flags',
+            [day.chain && '连', day.exceptional && '!', day.recoveryCents > 0 && '退'].filter(Boolean).join(' ')));
+      })),
+    h('div', { class: 'calendar-legend' }, Object.entries(labels).map(([key, label]) =>
+      span('calendar-key level-' + key, label)), span('signal-label', '连 · 连环消费　! · 异常高额　退 · 有回款')),
+    note('每日按消费发生额分档，低于 50 元为低，满 200 元为高。单日满 1,000 元，或满 200 元且达到消费日中位数的 3 倍，标为高额。'),
+    note('月度净额已扣除有效回款。未覆盖日仍可查看已有流水。'));
+}
+
+export function merchantPanel(rows, { amount = defaultAmount, privacy = false } = {}) {
+  if (privacy) return maskedPanel();
+  return pane('merchant-board', title('商户累计榜', span('signal-label', '按个人净负担排序')),
+    !rows.length && note('当前范围还没有消费记录。'),
+    rows.map((row, index) => clickRow('merchant-rank', 'merchant:' + index,
+      span('merchant-place', String(index + 1).padStart(2, '0')),
+      span('merchant-main', strong('', row.merchant), span('signal-label', row.count + ' 笔 · 均笔 ' +
+        (row.averageCents == null ? '—' : amount(row.averageCents)) + ' · 退款 ' + amount(row.refundCents) +
+        (row.recoveryCents !== row.refundCents ? ' · 其他回款 ' + amount(row.recoveryCents - row.refundCents) : '')),
+      span('merchant-trend', row.months.map(entry => span('signal-label', entry.month + ' ' + amount(entry.amountCents))))),
+      amountTone(row.netCents, row.netCents < 0 ? 'gain' : 'loss', amount), signalIcon('arrow'))),
+    note('笔数按原支出计算，均笔为净支出除以消费笔数。跨月回款按到账月抵减原商户支出。'));
+}
+
+export function attributionPanel(data, { amount = defaultAmount, privacy = false } = {}) {
+  if (privacy) return maskedPanel();
+  if (!data?.available) return pane('attribution', title('跨月变化归因'), note('相邻月份缺少可比资料，暂不计算变化。'));
+  const max = Math.max(1, ...data.components.map(row => Math.abs(row.amountCents)));
+  return pane('attribution', title('跨月变化归因', span('signal-label', data.currentMonth + ' 对比 ' + data.previousMonth)),
+    span('signal-label', data.sameDays ? '仅比较两月前 ' + data.sameDays + ' 天' : '完整自然月'),
+    data.sampleOnly && note('仅按已提供流水比较，覆盖或账户范围不完整。'),
+    h('div', { class: 'signal-spread attribution-total' }, strong('', '本期净消费变化'),
+      strong('hero-value ' + direction(-data.deltaCents), signedAmount(data.deltaCents, amount))),
+    note('本期 ' + amount(data.currentCents) + ' · 上期 ' + amount(data.previousCents)),
+    h('div', { class: 'attribution-rows' }, data.components.map(row => {
+      const width = round(Math.abs(row.amountCents) / max * 49);
+      const tone = direction(-row.amountCents);
+      return h('button', { class: 'attribution-line', type: 'button', 'data-pick': 'attribution:' + row.key,
+        'data-anchor-key': 'attribution:' + row.key, disabled: !row.transactionIds.length },
+        span('attribution-label', strong('', row.label), span('signal-label', row.transactionIds.length + ' 笔可回查')),
+        h('svg', { class: 'delta-bar', viewBox: '0 0 100 12', preserveAspectRatio: 'none', 'aria-hidden': 'true' },
+          h('line', { x1: 50, x2: 50, y1: 0, y2: 12, class: 'delta-axis' }),
+          width > 0 && h('rect', { x: row.amountCents < 0 ? 50 - width : 50, y: 3, width, height: 6, rx: 1, class: 'signal-fill ' + tone })),
+        strong('signal-number ' + tone, signedAmount(row.amountCents, amount)));
+    })),
+    note('日常消费按上期均笔金额分解频次影响，其余差额计入单笔金额影响。上期无日常消费时，增量归入频次。'),
+    note('一次性大额按单笔满 1,000 元且另一期间无同商户消费，或达到门槛并明确标记一次性识别。范围变化单列账户增减和资金性质调整。'));
 }

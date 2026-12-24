@@ -1,9 +1,11 @@
 import { decryptVault, MODES } from './vault.js';
+import { createFutureState, jumpDate, mountFuture, releaseFutureState } from './future-panel.js';
+import { futureHeader } from './future-views.js';
 import { adjacentMonth, assetClassLabels, chronological, forecastView, overviewDrill, planningSections,
-  researchSections, selectedTransactions, transactionMoment } from './finance-views.js';
+  matchesTransaction, merchantRanking, researchSections, reviewTags, reviewText, selectedTransactions, transactionMoment } from './finance-views.js';
 import { comparisonDrill, coverageLabel } from './comparison-views.js';
 import { asOfAtDate, balanceSections, bridgeSections, cashStatementSections, statementTone, transferFields } from './management-views.js';
-import { bridgeWaterfall, cashFlowPanel, categoryPanel, chartElement, coreAssetsPanel, impactPanel, incomePanel,
+import { attributionPanel, bridgeWaterfall, cashFlowPanel, categoryPanel, chartElement, coreAssetsPanel, impactPanel, impactTeaser, incomePanel, merchantPanel, spendingCalendar,
   netWorthChart, overviewEvidence, overviewPanel, personalPlanPanel, signalIcon, transactionLine, trendChart, walletPanel } from './charts.js';
 
 const money = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' });
@@ -11,12 +13,17 @@ const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeSty
 const typeNames = { all: '全部类型', expense: '支出', income: '收入', transfer: '转账' };
 const statusNames = { pending: '待核实', confirmed: '已核对并保留原账', corrected: '已修正' };
 const balanceNames = { verified: '已核实', estimated: '推算', unverified: '待核实' };
-const reportNames = { income: '收支报告', balance: '资产负债', cashFlow: '现金流', impact: '消费风铃' };
-const pageNames = { overview: '概览', categories: '分类', wallet: '月结', reports: '月度报表', planning: '规划', transactions: '明细' };
+const reportNames = { impact: '消费风铃', attribution: '跨月归因', income: '收支与现金流', balance: '资产负债' };
+const analysisNames = { impact: reportNames.impact, attribution: reportNames.attribution, calendar: '消费日历',
+  merchants: '商户穿透', insights: '投入结构与生物钟', yearReview: '半年与年度回顾', income: '三张报表' };
+export const mobileHubs = { overview: '总览', flow: '账流', analysis: '分析', assets: '资产', future: '未来' };
+const pageNames = { ...mobileHubs, transactions: '全部流水' };
+const flowNames = { categories: '分类占比', calendar: '消费日历', merchants: '商户榜', transactions: '全部流水' };
+const emptySearch = () => ({ scope: 'month', includeExcluded: '', category: '', startDate: '', endDate: '', minCents: null, maxCents: null, reviewTag: '' });
 const revisionNames = { edit: '修正', exclude: '排除', undo: '撤销', delete: '删除' };
 const sourceNames = { manual: '手工补录', bank: '银行 PDF', wechat: '微信支付 PDF' };
 const classificationNames = { manual: '人工确认', bee: '蜜蜂原分类', merchant: '商户规则', original: '原始分类' };
-const offsetNames = { refund: '退款', aa: 'AA 回款', reimbursement: '报销' };
+const offsetNames = { refund: '退款', aa: 'AA 回款', reimbursement: '报销', receivable: '应收回款' };
 const txType = row => row.kind === 'transfer' ? 'transfer' : row.amountCents < 0 ? 'expense' : 'income';
 const effectiveCategory = row => row.categoryParent && !row.categoryChild && row.kind !== 'transfer' ?
   `${row.categoryParent}·未细分` : row.category || '未分类';
@@ -25,13 +32,35 @@ const displayRatio = (value, privacy) => value == null ? '—' : privacy ? '•�
 
 export function createVaultState(decrypt = decryptVault) {
   let snapshot = null;
+  let simulation = null;
+  function discard() {
+    releaseFutureState(simulation);
+    simulation = null;
+  }
   let rowsById = new Map();
   const filters = new Map();
   let epoch = 0;
   const state = {
     month: '', page: 'overview', report: 'income', privacy: false, type: 'all', category: -1, query: '',
     basis: 'net', metric: 'amountCents', drill: null, manualMonth: false,
+    flow: 'categories', asset: 'core', merchantScope: 'month', search: emptySearch(),
+    selectHub(key) {
+      if (!Object.hasOwn(mobileHubs, key)) return;
+      state.drill = null;
+      state.page = key;
+      if (key === 'analysis') state.report = 'impact';
+    },
+    merchantRows() {
+      if (!snapshot || state.privacy) return [];
+      const rows = state.merchantScope === 'all' ? [...rowsById.values()] : state.current?.transactions ?? [];
+      return merchantRanking(rows);
+    },
     get snapshot() { return snapshot; },
+    get simulation() { return simulation; },
+    beginSimulation() {
+      if (!snapshot || state.privacy) return null;
+      return simulation ??= createFutureState();
+    },
     get current() { return snapshot?.months.find(item => item.month === state.month) ?? null; },
     async unlock(envelope, secret) {
       const attempt = ++epoch;
@@ -46,17 +75,19 @@ export function createVaultState(decrypt = decryptVault) {
     },
     lock() {
       epoch++;
+      discard();
       snapshot = null;
       rowsById.clear();
       filters.clear();
       Object.assign(state, { month: '', page: 'overview', report: 'income', privacy: false,
-        manualMonth: false, basis: 'net', metric: 'amountCents' });
+        manualMonth: false, basis: 'net', metric: 'amountCents', flow: 'categories', asset: 'core', merchantScope: 'month' });
       state.clearFilters();
     },
-    clearFilters() { Object.assign(state, { type: 'all', category: -1, query: '', drill: null }); },
+    clearFilters() { Object.assign(state, { type: 'all', category: -1, query: '', drill: null, search: emptySearch() }); },
     setMonth(month, manual = true) {
       if (!snapshot || !adjacentMonth(month, 0)) return;
-      if (state.month) filters.set(state.month, { type: state.type, category: state.category, query: state.query });
+      discard();
+      if (state.month) filters.set(state.month, { type: state.type, category: state.category, query: state.query, search: { ...state.search } });
       if (state.drill) state.closeDrill();
       state.month = month;
       state.manualMonth = manual;
@@ -64,8 +95,9 @@ export function createVaultState(decrypt = decryptVault) {
       Object.assign(state, filters.get(month));
     },
     setPrivacy(value) {
+      discard();
       state.privacy = value;
-      if (value) { state.query = ''; filters.clear(); }
+      if (value) { state.query = ''; state.search = emptySearch(); filters.clear(); }
     },
     rowById(id) { return rowsById.get(id); },
     filterCategory(type, index) { Object.assign(state, { type, category: index, drill: null, page: 'transactions', query: '' }); },
@@ -76,12 +108,11 @@ export function createVaultState(decrypt = decryptVault) {
       const month = state.current;
       if (!month) return [];
       if (state.drill) return state.drill.periods.flatMap(state.rowsForPeriod);
-      const term = state.query.trim().toLowerCase();
-      return month.transactions.filter(row => (state.type === 'all' || txType(row) === state.type) &&
-        (state.category === -1 || (!row.excluded && row.kind !== 'transfer' && row.category === month.categories[state.category]?.name)) &&
-        (state.privacy || !term || [row.description, row.account, row.toAccount, row.category, row.originalCategory,
-          ...(row.tags ?? []), row.merchant, row.reference,
-          row.original.filename, row.original.raw].some(value => String(value ?? '').toLowerCase().includes(term))));
+      const source = state.search.scope === 'all' ? [...rowsById.values()] : month.transactions;
+      const filters = { ...state.search, type: state.type, query: state.privacy ? '' : state.query };
+      return source.filter(row => (state.search.includeExcluded === '1' || (!row.excluded && !row.referenceOnly)) &&
+        (state.category === -1 || (!row.excluded && row.kind !== 'transfer' &&
+        row.category === month.categories[state.category]?.name)) && matchesTransaction(row, filters));
     },
   };
   return state;
@@ -91,6 +122,8 @@ export function detailFields(row, privacy) {
   const amount = value => displayAmount(value, privacy);
   const fields = [['类型', typeNames[txType(row)]], ['金额', amount(row.amountCents)]];
   if (!privacy) fields.push(['日期', transactionMoment(row)], ['账户', row.account], ['转入账户', row.toAccount],
+    ['标准商户', row.canonicalMerchant], ['事后复盘', reviewText(row.review)], ['复盘时间', row.review?.reviewedAt],
+    ['拆分明细', row.splits?.map(part => part.category + ' ' + amount(part.amountCents)).join(' · ')],
     ['最终分类', effectiveCategory(row)], ['归类依据', classificationNames[row.classificationBasis]],
     ['原始分类', row.classificationBasis ? row.originalCategory || '未填写' : row.originalCategory],
     ['项目标签', row.tags?.join('、')],
@@ -355,6 +388,29 @@ function mount() {
   const nav = $('#nav');
   let asOfDate;
   let overviewReturn;
+  let disposeFuture;
+  let inactivity;
+  let idleUntil = 0;
+
+  function expireSession() {
+    if (!state.snapshot || !idleUntil || Date.now() < idleUntil) return false;
+    lock();
+    return true;
+  }
+  function resetInactivity() {
+    if (expireSession() || !state.snapshot || state.privacy) return;
+    clearTimeout(inactivity);
+    idleUntil = Date.now() + 5 * 60_000;
+    inactivity = setTimeout(lock, 5 * 60_000);
+    inactivity.unref?.();
+  }
+  for (const event of ['pointerdown', 'keydown', 'input', 'touchstart', 'scroll']) {
+    document.addEventListener(event, resetInactivity, { passive: true, capture: true });
+  }
+  // A suspended browser can postpone timers until the first foreground event.
+  window.addEventListener('pageshow', expireSession);
+  window.addEventListener('focus', expireSession);
+  document.addEventListener('visibilitychange', expireSession);
 
   function el(tag, label, className) {
     const node = document.createElement(tag);
@@ -382,7 +438,7 @@ function mount() {
   }
 
   const amount = cents => displayAmount(cents, state.privacy);
-  const categoryName = (category, index) => state.privacy ? `分类 ${index + 1}` : category.name || '未分类';
+  
 
   function table({ headers, rows }) {
     const wrapper = el('div', null, 'table-scroll');
@@ -414,8 +470,26 @@ function mount() {
     const report = month.reports ?? {};
     const summary = month.summary;
     const checklist = month.closeChecklist ?? report.closeChecklist;
-    view.append(el('h2', '本月概览', 'sr-only'));
-    appendChart(overviewPanel(month.overview, { amount, manual: state.manualMonth, today: new Date() }));
+    view.append(el('h2', '本月总览', 'sr-only'));
+    const pending = report.inbox;
+    if (pending?.count) {
+      const jump = button('待处理 ' + pending.count + ' 项 · ' + pending.first.title, () => {
+        const rows = chronological(state.rowsForPeriod(pending.first));
+        if (rows.length) return openRows(pending.first.title, rows, 'pending');
+        if (pending.first.kind === 'balance') { state.selectHub('assets'); state.asset = 'wallet'; render(true); }
+        else {
+          const card = view.querySelector('[data-checklist]');
+          if (card) { card.open = true; card.querySelector('summary').focus(); }
+        }
+      }, 'pending-jump control');
+      jump.dataset.anchorKey = 'pending';
+      view.append(jump);
+    }
+    if (pending?.close?.completed) view.append(el('p', '本月核对已完成 · ' + dateTime.format(new Date(pending.close.completedAt)), 'quiet'));
+    const period = state.snapshot.future?.periods.find(p => p.month === month.month);
+    appendChart(overviewPanel(month.overview, { amount, manual: state.manualMonth, today: new Date(),
+      prediction: period && futureHeader(period, period.summary, { compact: true, manual: state.manualMonth }) }));
+    appendChart(impactTeaser(report.lifeImpact));
     const trends = (state.snapshot.trends ?? []).filter(row => row.month <= month.month);
     if (trends.length > 1) {
       const box = el('details', null, 'group');
@@ -434,7 +508,8 @@ function mount() {
       if (checklist.crossSourceDuplicateCount) card.append(button(
         `查看 ${checklist.crossSourceDuplicateCount} 对跨来源疑似重复`, () => {
           state.clearFilters();
-          state.page = 'transactions';
+          state.page = 'flow';
+          state.flow = 'transactions';
           render(true);
         }));
       view.append(card);
@@ -452,7 +527,7 @@ function mount() {
   }
 
   function switcher(choices, active, onSelect, label, icons = false) {
-    const controls = el('div', null, icons ? 'report-tabs' : 'segment-tabs');
+    const controls = el('div', null, icons ? 'report-tabs' : Object.keys(choices).length > 2 ? 'segment-tabs flow-tabs' : 'segment-tabs');
     controls.setAttribute('role', 'group');
     controls.setAttribute('aria-label', label);
     for (const [key, caption] of Object.entries(choices)) {
@@ -474,10 +549,10 @@ function mount() {
   function categories(month) {
     view.append(el('h2', '收支分类'));
     switcher({ expense: '支出去向', income: '收入来源' }, categoryType, key => { categoryType = key; }, '收支方向');
-    appendChart(categoryPanel(month, { amount, type: categoryType }));
+    appendChart(categoryPanel(month, { amount, type: categoryType, basis: 'net' }));
     if (categoryType === 'expense' && month.transactions.some(row => !row.excluded && row.kind !== 'transfer' &&
         row.amountCents < 0 && row.classificationBasis === 'original' && !row.categoryChild)) {
-      view.append(el('p', '分类过宽时，可在电脑端「月度报表 → 待归类商户」调整后重新同步。', 'quiet'));
+      view.append(el('p', '分类过宽时，可在电脑端「账本 → 交易与商户规则」调整后重新同步。', 'quiet'));
     }
   }
 
@@ -497,8 +572,30 @@ function mount() {
     }
   }
 
+  function openRows(label, rows, key) {
+    const byMonth = new Map();
+    for (const row of chronological(rows)) {
+      const month = row.date.slice(0, 7);
+      if (!byMonth.has(month)) byMonth.set(month, []);
+      byMonth.get(month).push(row.id);
+    }
+    const periods = [...byMonth].map(([month, transactionIds]) => {
+      const entry = state.snapshot.months.find(item => item.month === month);
+      return [month, { ...entry?.reports?.coverage, accounts: [], transactionIds }];
+    });
+    state.openDrill({ ...comparisonDrill(label, periods), flat: true }, { key, scrollY: window.scrollY });
+    render(true);
+  }
+
   function openSelection(pick) {
     const month = state.current;
+    const [kind, key] = pick.dataset.pick.split(':');
+    if (kind === 'merchant' || kind === 'attribution') {
+      const row = kind === 'merchant' ? state.merchantRows()[Number(key)] :
+        month.comparison?.attribution?.components.find(item => item.key === key);
+      if (row) openRows(row.merchant ?? row.label, state.rowsForPeriod(row), pick.dataset.anchorKey);
+      return;
+    }
     const target = selectedTransactions(month, pick.dataset.pick, state.privacy);
     if (!target) return;
     const coverage = month.comparison?.months?.find(row => row.month === month.month);
@@ -532,7 +629,7 @@ function mount() {
       }
       if (action.kind === 'impact' || action.kind === 'balance') {
         overviewReturn = { anchor, report: state.report };
-        state.page = 'reports';
+        state.page = 'analysis';
         state.report = action.kind;
         render(true);
         return;
@@ -552,9 +649,27 @@ function mount() {
     if (!state.snapshot || state.privacy) return;
     const target = event.target.closest('button');
     if (!target) return;
+    if (target.dataset.openFuture) {
+      const destination = target.dataset.burnMonth || state.month;
+      const period = state.snapshot.future?.periods.find(p => p.month === destination);
+      if (!period) return;
+      overviewReturn = { anchor: { key: target.dataset.anchorKey, scrollY: window.scrollY }, report: state.report,
+        month: state.month, manual: state.manualMonth };
+      if (destination !== state.month) state.setMonth(destination);
+      state.selectHub('future');
+      const draft = state.beginSimulation();
+      Object.assign(draft, createFutureState(), { date: jumpDate(period.summary, target.dataset.openFuture) });
+      render(true);
+      if (target.dataset.openFuture === 'budget') {
+        const explanation = view.querySelector('[data-burn] details');
+        if (explanation) explanation.open = true;
+      } else view.querySelector('[data-selected-date]')?.scrollIntoView?.({ block: 'center' });
+      return;
+    }
     if (target.dataset.overview) return openOverview(target);
     if (target.hasAttribute('data-open-impact')) {
-      state.page = 'reports';
+      overviewReturn = { anchor: { key: 'teaser', scrollY: window.scrollY }, report: state.report };
+      state.page = 'analysis';
       state.report = 'impact';
       render(true);
     } else if (target.dataset.pick) openSelection(target);
@@ -568,6 +683,17 @@ function mount() {
     $('#detail-title').textContent = '交易详情';
     detailContent.replaceChildren(fields(detailFields(row, state.privacy), 'detail-fields'), el('h3', '原始导入记录'),
       fields(sourceFields(row.original, state.privacy), 'detail-fields'));
+    if (row.financialEvent && !state.privacy) {
+      const section = el('section', null, 'correction');
+      section.append(el('h3', '数字与来源解释'), el('p', row.financialEvent.title));
+      for (const source of row.financialEvent.sources) {
+        const sourceRow = state.rowById(source.rowId);
+        const role = source.role === 'primary' ? '主记录' : source.role === 'evidence' ? '仅作佐证' : offsetNames[source.kind];
+        const text = [role, source.date, source.description, amount(source.amountCents)].join(' · ');
+        section.append(sourceRow && sourceRow.id !== row.id ? button(text, () => showDetail(sourceRow), 'row-action') : el('p', text));
+      }
+      detailContent.append(section);
+    }
     const offsetSource = state.rowById(row.expenseOffset?.expenseId);
     if (offsetSource && !state.privacy) detailContent.append(button('查看关联原支出', () => showDetail(offsetSource)));
     if (row.revisions?.length) {
@@ -598,11 +724,31 @@ function mount() {
   }
 
   function reports(month) {
-    view.append(el('h2', reportNames[state.report], 'sr-only'));
+    view.append(el('h2', reportNames[state.report] ?? analysisNames[state.report] ?? '现金流量表', 'sr-only'));
     if (!month.reports) { view.append(el('p', '请重新导出账本以查看三表。', 'quiet')); return; }
-    switcher(reportNames, state.report, key => { state.report = key; }, '月度报表', true);
+    const statements = ['income', 'balance', 'cashFlow'].includes(state.report);
+    switcher(analysisNames, statements ? 'income' : state.report, key => { state.report = key; }, '月度报表', true);
+    if (statements) switcher({ statementIncome: '收支表', balance: '资产负债表', cashFlow: '现金流量表' },
+      state.report === 'income' ? 'statementIncome' : state.report, key => { state.report = key === 'statementIncome' ? 'income' : key; }, '三张报表');
+    if (state.report === 'calendar') return appendChart(spendingCalendar(month, { amount }));
+    if (state.report === 'merchants') {
+      switcher({ month: '当前月', all: '全部月份' }, state.merchantScope, key => { state.merchantScope = key; }, '商户范围');
+      return appendChart(merchantPanel(state.merchantRows(), { amount }));
+    }
+    if (['insights', 'yearReview'].includes(state.report)) return futurePanel(state.report);
     const management = month.reports.management;
     const options = { amount, privacy: state.privacy, baseline: month.reports.isBaseline };
+    if (state.report === 'cashFlow') {
+      if (month.reports.cashFlow?.statement) {
+        appendChart(cashFlowPanel(month.reports.cashFlow, options));
+        renderSections(cashStatementSections(month.reports.cashFlow.statement, options));
+      }
+      return renderSections(reportSections(month.reports, 'cashFlow', false));
+    }
+    if (state.report === 'attribution') {
+      appendChart(attributionPanel(month.comparison?.attribution, options));
+      return;
+    }
     if (state.report === 'impact') {
       appendChart(impactPanel(month.reports.lifeImpact, options));
       return;
@@ -626,6 +772,14 @@ function mount() {
         }
         box.dataset.netDetails = '';
         view.append(box);
+      }
+      if (month.reports.cashFlow?.statement) {
+        appendChart(cashFlowPanel(month.reports.cashFlow, options));
+        const detail = el('details', null, 'group');
+        detail.append(el('summary', '现金流量表与账户勾稽'));
+        view.append(detail);
+        renderSections(cashStatementSections(month.reports.cashFlow.statement, options), detail);
+        renderSections(reportSections(month.reports, 'cashFlow', false).slice(1), detail);
       }
       return;
     }
@@ -653,12 +807,6 @@ function mount() {
       legacy.append(el('summary', '月末已核实余额与账户明细'));
       view.append(legacy);
       renderSections(reportSections(month.reports, state.report, state.privacy), legacy);
-      return;
-    }
-    if (state.report === 'cashFlow' && month.reports.cashFlow.statement) {
-      appendChart(cashFlowPanel(month.reports.cashFlow, options));
-      renderSections(cashStatementSections(month.reports.cashFlow.statement, options));
-      renderSections(reportSections(month.reports, state.report, state.privacy).slice(1));
       return;
     }
     renderSections(reportSections(month.reports, state.report, state.privacy));
@@ -700,82 +848,143 @@ function mount() {
     }
   }
 
-  let planningTab = 'plan';
-  function planning(month) {
-    view.append(el('h2', '财务规划', 'sr-only'));
-    switcher({ plan: '我的规划', holdings: '资产与负债' }, planningTab, key => { planningTab = key; }, '财务规划');
-    if (planningTab === 'holdings') {
-      appendChart(coreAssetsPanel(month, state.snapshot.latestPortfolio, { amount }));
-    } else {
-      appendChart(personalPlanPanel(month, { amount }));
+  function flowPage(month) {
+    view.append(el('h2', '账流', 'sr-only'));
+    switcher(flowNames, state.flow, key => { state.flow = key; }, '账流视图');
+    if (state.flow === 'categories') return categories(month);
+    if (state.flow === 'calendar') return appendChart(spendingCalendar(month, { amount }));
+    if (state.flow === 'merchants') {
+      switcher({ month: '当前月', all: '全部月份' }, state.merchantScope, key => { state.merchantScope = key; }, '商户范围');
+      appendChart(merchantPanel(state.merchantRows(), { amount }));
+      return;
     }
-    view.append(el('p', '手机端为离线只读看板。请在电脑端编辑规划和持仓，完成同步后在此查看。', 'quiet'));
+    transactions(month);
+  }
+
+  function assets(month) {
+    view.append(el('h2', '资产', 'sr-only'));
+    switcher({ core: '核心资产与负债', wallet: '账户月结' }, state.asset, key => { state.asset = key; }, '资产视图');
+    if (state.asset === 'wallet') wallet(month);
+    else appendChart(coreAssetsPanel(month, state.snapshot.latestPortfolio, { amount }));
+  }
+
+  function futurePanel(tab) {
+    const draft = state.beginSimulation();
+    if (!draft) return;
+    if (tab) draft.tab = tab;
+    else if (['insights', 'yearReview'].includes(draft.tab)) draft.tab = 'liquidity';
+    const host = el('div', null, 'ft-host');
+    view.append(host);
+    disposeFuture = mountFuture(host, { bundle: state.snapshot.future, month: state.month, state: draft, navigate: () => render(false) });
+  }
+
+  function planning(month) {
+    view.append(el('h2', '未来决策', 'sr-only'));
+    futurePanel();
+    const plan = el('details', null, 'group');
+    plan.append(el('summary', '我的规划与目标进度'));
+    appendChart(personalPlanPanel(month, { amount }), plan);
+    view.append(plan, el('p', '手机端为离线只读看板。试算只在解锁期间有效，5 分钟无操作将自动锁定。请在电脑端编辑规划。', 'quiet'));
   }
 
   function transactions(month) {
     if (state.drill) { drillPage(); return; }
-    const rules = state.snapshot.merchantRules ?? [];
-    if (!state.privacy && rules.length) renderSections([{ title: '已保存商户规则',
-      children: rules.map(rule => ({ title: rule.merchant, fields: [['目标分类', rule.category],
-        ['影响笔数', rule.count], ['方式', rule.mode === 'auto' ? '自动归类' : '建议']] })) }]);
-    const duplicates = month.crossSourceDuplicates ?? month.reports?.crossSourceDuplicates;
-    if (duplicates?.length) {
-      const rows = duplicates.map((pair, index) => ({
-        title: `疑似重复 ${index + 1} · ${amount(pair.amountCents)}`,
-        fields: [pair.left, pair.right].map((side, sideIndex) => [`记录 ${sideIndex + 1}`, state.privacy ? '••••' :
-          [side.date, side.sourceLabel, side.account, side.description, side.filename].filter(Boolean).join(' · ')]),
-      }));
-      renderSections([{ title: '跨来源疑似重复',
-        note: '手机端为只读查看；请在电脑桌面端「月度报表 → 交易与凭证」点击「排除」或「确认是两笔独立交易」，保存后重新同步即可消除。',
-        children: rows }]);
-    }
-    const controls = el('div', null, 'filter');
+    const controls = el('div', null, 'filter flow-filter');
     const filters = el('div', null, 'filter-row');
-    const type = el('select');
-    type.setAttribute('aria-label', '交易类型');
-    for (const [key, label] of Object.entries(typeNames)) type.append(new Option(label, key));
-    type.value = state.type;
-    type.addEventListener('change', () => { state.type = type.value; state.category = -1; render(); view.querySelector('select')?.focus(); });
-    const category = el('select');
-    category.setAttribute('aria-label', '交易分类');
-    category.append(new Option('全部分类', '-1'));
-    month.categories.forEach((item, index) => category.append(new Option(categoryName(item, index), String(index))));
-    category.value = String(state.category);
-    category.disabled = state.type === 'transfer';
-    category.addEventListener('change', () => { state.category = Number(category.value); populate(); });
-    filters.append(type, category);
     const list = el('ul', null, 'rows transactions');
     const result = el('p', null, 'quiet');
     result.setAttribute('role', 'status');
-    if (!state.privacy) {
-      const search = el('input');
-      search.type = 'search';
-      search.setAttribute('aria-label', '搜索交易');
-      search.autocomplete = 'off';
-      search.placeholder = '搜索摘要、账户或编号';
-      search.value = state.query;
-      search.addEventListener('input', () => { state.query = search.value; populate(); });
-      controls.append(search);
+    const search = el('input');
+    search.type = 'search';
+    search.setAttribute('aria-label', '搜索交易');
+    search.autocomplete = 'off';
+    search.placeholder = '搜索商户、账户、摘要或编号';
+    search.value = state.query;
+    search.addEventListener('input', () => { state.query = search.value; populate(); });
+    controls.append(search);
+    function select(label, values, value, change) {
+      const control = el('select');
+      control.setAttribute('aria-label', label);
+      for (const [key, text] of values) control.append(new Option(text, key));
+      control.value = value;
+      control.addEventListener('change', () => { change(control.value); populate(); });
+      filters.append(control);
+      return control;
     }
-    controls.append(filters);
-    view.append(el('h2', '交易明细'), controls, result, list);
-    if (!state.privacy && month.pdfStatements?.length) {
+    select('查询范围', [['month', '当前月'], ['all', '全部月份']], state.search.scope, key => {
+      state.search.scope = key;
+      state.search.category = '';
+      state.category = -1;
+      render();
+    });
+    select('交易类型', Object.entries(typeNames), state.type, key => { state.type = key; state.category = -1; });
+    const periods = state.search.scope === 'all' ? state.snapshot.months : [month];
+    const categories = [...new Set(periods.flatMap(period => period.transactions.flatMap(row =>
+      [row.category, row.categoryParent, ...(row.splits ?? []).flatMap(part => [part.category, part.category.split(' / ')[0]])])))].filter(Boolean)
+      .sort((a, b) => a.localeCompare(b, 'zh-CN'));
+    select('交易分类', [['', '全部分类'], ...categories.map(name => [name, name])], state.search.category, key => {
+      state.search.category = key; state.category = -1;
+    });
+    select('复盘标签', [['', '全部复盘标签'], ...Object.entries(reviewTags)], state.search.reviewTag, key => { state.search.reviewTag = key; });
+    select('统计范围', [['', '有效流水'], ['1', '含已排除与参考']], state.search.includeExcluded, key => { state.search.includeExcluded = key; });
+    function range(key, label, date = false) {
+      const field = el('label', label);
+      const input = el('input');
+      const value = state.search[key];
+      input.type = date ? 'date' : 'text';
+      input.autocomplete = 'off';
+      if (!date) input.inputMode = 'decimal';
+      input.value = date ? value : value == null ? '' : (value / 100).toFixed(2);
+      input.addEventListener('input', () => {
+        const raw = input.value.trim();
+        state.search[key] = date ? raw : !raw ? null : /^\d+(?:\.\d{0,2})?$/u.test(raw) ? Math.round(Number(raw) * 100) : NaN;
+        populate();
+      });
+      field.append(input);
+      filters.append(field);
+    }
+    range('startDate', '起始日期', true);
+    range('endDate', '结束日期', true);
+    range('minCents', '最低金额（元）');
+    range('maxCents', '最高金额（元）');
+    const reset = button('清空筛选', () => { state.clearFilters(); render(); });
+    controls.append(filters, reset);
+    const more = button('再显示 60 笔', () => { limit += 60; populate(false); });
+    view.append(controls, result, list, more);
+    const duplicates = periods.flatMap(item => item.crossSourceDuplicates ?? []);
+    if (duplicates.length) {
+      renderSections([{ title: '跨来源疑似重复', note: '在电脑端「账本 → 待处理」核对。', children:
+        duplicates.map((pair, index) => ({ title: '疑似重复 ' + (index + 1) + ' · ' + amount(pair.amountCents),
+          fields: [pair.left, pair.right].map((side, i) => ['记录 ' + (i + 1),
+            [side.date, side.sourceLabel, side.account, side.description, side.filename].filter(Boolean).join(' · ')]) })) }]);
+    }
+    const rules = state.snapshot.merchantRules ?? [];
+    if (rules.length) renderSections([{ title: '已保存商户规则', children: rules.map(rule => ({ title: rule.merchant,
+      fields: [['目标分类', rule.category], ['影响笔数', rule.count], ['方式', rule.mode === 'auto' ? '自动归类' : '建议']] })) }]);
+    if (month.pdfStatements?.length) {
       const originals = el('details', null, 'account-status');
       originals.append(el('summary', 'PDF 原始凭证索引'));
       for (const file of month.pdfStatements) originals.append(el('p',
         `${file.filename} · ${file.account || '微信渠道'} · ${file.startDate} 至 ${file.endDate}`, 'quiet'));
       view.append(originals);
     }
+    let limit = 60;
+    const duplicateIds = new Set(duplicates.flatMap(pair => [pair.left.id, pair.right.id]));
     populate();
-
-    function populate() {
-      const matching = state.transactions();
-      result.textContent = matching.length ? `${matching.length} 笔交易` : '没有符合条件的交易。';
+    function populate(reset = true) {
+      if (reset) limit = 60;
+      const { startDate, endDate, minCents, maxCents } = state.search;
+      const invalid = startDate && endDate && startDate > endDate || [minCents, maxCents].some(n => n != null && !Number.isSafeInteger(n)) ||
+        minCents != null && maxCents != null && minCents > maxCents;
+      const matching = invalid ? [] : state.transactions();
+      result.textContent = invalid ? '请检查日期和金额范围，金额最多两位小数。' : matching.length ?
+        matching.length + ' 笔交易 · 超值 ' + matching.filter(row => row.review?.satisfaction === 'great_value').length +
+        ' 笔 · 后悔 ' + matching.filter(row => row.review?.satisfaction === 'regret').length + ' 笔' : '没有符合条件的交易。';
       list.replaceChildren();
       const fragment = document.createDocumentFragment();
-      const ids = new Set((duplicates ?? []).flatMap(pair => [pair.left.id, pair.right.id]));
-      for (const row of matching) fragment.append(transactionItem(row, ids));
+      for (const row of matching.slice(0, limit)) fragment.append(transactionItem(row, duplicateIds));
       list.append(fragment);
+      more.hidden = matching.length <= limit;
     }
   }
 
@@ -841,12 +1050,15 @@ function mount() {
   function returnToOverview() {
     const origin = overviewReturn;
     overviewReturn = null;
+    if (origin.month && origin.month !== state.month) state.setMonth(origin.month, origin.manual);
     state.page = 'overview';
     state.report = origin.report;
     render(false, origin.anchor);
   }
 
   function render(moveFocus = false, restoreAnchor = null) {
+    disposeFuture?.();
+    disposeFuture = null;
     const ready = Boolean(state.snapshot);
     $('#locked').hidden = ready;
     $('#unlocked').hidden = !ready;
@@ -882,16 +1094,16 @@ function mount() {
     $('#month-prev').disabled = !adjacentMonth(state.month, -1);
     $('#month-next').disabled = !adjacentMonth(state.month, 1);
     for (const link of nav.querySelectorAll('button')) {
-      if (link.dataset.page === state.page) link.setAttribute('aria-current', 'page');
+      if (link.dataset.page === (state.drill?.fromPage ?? state.page)) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     }
-    if (overviewReturn && state.page === 'reports') view.append(button('返回概览', returnToOverview, 'control overview-return'));
-    if (month) ({ overview, categories, wallet, reports, planning, transactions })[state.page](month);
+    if (overviewReturn && ['analysis', 'future'].includes(state.page)) view.append(button('返回概览', returnToOverview, 'control overview-return'));
+    if (month) ({ overview, flow: flowPage, analysis: reports, assets, future: planning, transactions })[state.page](month);
     else {
       const latest = state.snapshot.months[0].overview?.latestActiveMonth ?? state.snapshot.months[0].month;
       view.append(el('h2', state.month + ' · 缺资料'), el('p', '该月不在本次快照范围内。', 'quiet'),
         button('返回 ' + latest, () => selectMonth(latest)));
-      if (state.page === 'planning') appendChart(coreAssetsPanel({ month: state.month }, state.snapshot.latestPortfolio, { amount }));
+      if (state.page === 'assets') appendChart(coreAssetsPanel({ month: state.month }, state.snapshot.latestPortfolio, { amount }));
     }
     if (restoreAnchor) {
       if (restoreAnchor.netOpen && view.querySelector('[data-net-details]')) view.querySelector('[data-net-details]').open = true;
@@ -928,6 +1140,7 @@ function mount() {
     try {
       if (!await state.unlock(fetchVault(), secret) || version !== unlockVersion) return;
       feedback.textContent = '';
+      resetInactivity();
       render(true);
     } catch {
       if (version !== unlockVersion) return;
@@ -949,16 +1162,23 @@ function mount() {
   monthPicker.addEventListener('change', () => selectMonth(monthPicker.value));
   $('#month-prev').addEventListener('click', () => selectMonth(adjacentMonth(state.month, -1)));
   $('#month-next').addEventListener('click', () => selectMonth(adjacentMonth(state.month, 1)));
-  $('#privacy').addEventListener('click', () => { clearDetail(); state.setPrivacy(!state.privacy); render(); });
+  $('#privacy').addEventListener('click', () => {
+    if (expireSession() || !state.snapshot) return;
+    clearDetail();
+    state.setPrivacy(!state.privacy);
+    resetInactivity();
+    render();
+  });
   $('#lock').addEventListener('click', () => { lock(); passphraseInput.focus(); });
   function lock() {
+    clearTimeout(inactivity);
+    idleUntil = 0;
     unlockVersion++;
     busy = false;
     vaultForm.querySelector('button').disabled = false;
     state.lock();
     overviewReturn = null;
     asOfDate = undefined;
-    planningTab = 'plan';
     categoryType = 'expense';
     clearDetail();
     vaultForm.reset();
@@ -980,7 +1200,7 @@ function mount() {
     if (overviewReturn && link.dataset.page === 'overview') return returnToOverview();
     overviewReturn = null;
     state.drill = null;
-    state.page = link.dataset.page;
+    state.selectHub(link.dataset.page);
     render(true);
   });
 

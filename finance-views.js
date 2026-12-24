@@ -31,10 +31,39 @@ export function savingsDifference(savings, format) {
   return value === 0 ? '与目标相同' : (value > 0 ? '高于目标 ' : '低于目标 ') + format(Math.abs(value));
 }
 
+export function costSummary(row, money, ratio) {
+  const items = row.holdings ?? [row];
+  const reference = items.some(item => item.fxAttribution && item.actualCnyCostCents == null);
+  const unknown = items.some(item => item.fxAttribution && item.actualCnyCostCents == null && item.foreignCost == null);
+  const title = row.holdings ? (reference ? '参考总成本' : '总成本') : reference ? '参考折算成本' : '人民币成本';
+  const gain = row.marketValueCents - row.costCents;
+  return [[title, unknown ? '待补' : money(row.costCents)], [row.holdings ? '总市值' : '人民币市值', money(row.marketValueCents)],
+    [reference ? '参考浮动盈亏' : '浮动盈亏', unknown ? '—' : money(gain)],
+    [reference ? '参考收益率' : '收益率', unknown ? '—' : ratio(row.costCents ? gain / row.costCents : null)]];
+}
+
 export function fxDisclosure(row) {
   if (!row.currency || row.currency === 'CNY') return null;
-  return row.foreignCost == null ? '成本采用登记的人民币金额，市值按参考汇率折算，汇兑损益暂未单列。' :
-    '人民币成本按当前参考汇率折算，汇兑损益暂未单列。';
+  if (row.fxAttribution?.known) return row.costBasisSource === 'cost_fx_rate' ? '按取得时汇率确认人民币成本。' : '按实际人民币取得成本核算。';
+  if (row.actualCnyCostCents != null) return '缺少原币成本，汇兑损益暂未单列。';
+  return '人民币历史成本待补（汇兑损益暂未单列）。' + (row.foreignCost == null ? '市值按参考汇率折算。' :
+    '参考人民币成本按当前参考汇率折算，汇兑损益暂未单列。');
+}
+
+export function fxFields(row, amount = cents => '¥' + (cents / 100).toFixed(2)) {
+  const fx = row.fxAttribution;
+  const signed = value => (value > 0 ? '+' : '') + amount(value);
+  if (!fx) return [];
+  const details = [];
+  if (row.fxRateDate) details.push(['汇率日期', row.fxRateDate]);
+  if (row.fxRateSource) details.push(['汇率来源', row.fxRateSource]);
+  if (row.costFxRate) details.push(['取得汇率', row.costFxRate]);
+  if (row.actualCnyCostCents != null) details.push(['人民币历史成本', amount(row.actualCnyCostCents)]);
+  if (fx.nativeGain != null && fx.nativeGainCnyCents != null) details.push(['原币投资收益',
+    (Number(fx.nativeGain) > 0 ? '+' : '') + fx.nativeGain + ' ' + row.currency + ' · 折合 ' + signed(fx.nativeGainCnyCents)]);
+  if (fx.fxGainCents != null) details.push(['汇兑损益影响', signed(fx.fxGainCents)]);
+  if (fx.combinedGainCents != null) details.push(['人民币综合盈亏', signed(fx.combinedGainCents)]);
+  return details;
 }
 
 export function holdingQuoteFields(row, privacy = false) {
@@ -45,7 +74,7 @@ export function holdingQuoteFields(row, privacy = false) {
     ...(row.foreignCost != null ? [['原币成本', `${row.foreignCost} ${currency}`]] : []),
     ...(row.unitPrice != null ? [['参考单价', `${row.unitPrice} ${currency}`]] : []),
     ...(row.fxRate != null ? [['人民币折算汇率', `1 ${currency} = ${row.fxRate} CNY`]] : []),
-    ...(fxDisclosure(row) ? [['折算口径', fxDisclosure(row)]] : [])];
+    ...fxFields(row), ...(fxDisclosure(row) ? [['折算口径', fxDisclosure(row)]] : [])];
 }
 
 export const researchMarkets = { cn_etf: 'A 股 / ETF', cn_fund: '场外基金', global_equity: '美股 / 港股', bond_cash: '固收 / 货基', other: '其他' };
@@ -71,26 +100,33 @@ export const cashFrequencies = { monthly: '每月', quarterly: '每季', yearly:
 
 export function forecastView(forecast, items, { amount, privacy = false }) {
   const money = value => privacy ? '••••' : value == null ? '待核实' : amount(value);
-  const pending = forecast.startingBalanceStatus === 'partial' || forecast.startingLiquidCents == null;
+  const pending = forecast.pending || forecast.startingBalanceStatus === 'partial' || forecast.startingLiquidCents == null;
+  const daily = forecast.basis === 'daily';
   const unmodeled = forecast.expensesModeled === false || forecast.expensesModeled == null && !items?.length;
   const initial = forecast.startingBalanceStatus === 'partial' && !privacy ? amount(forecast.startingLiquidCents) + '（部分账户已核实）' : money(forecast.startingLiquidCents);
   return {
     fields: [['起始月份', forecast.baseMonth], ['起始已核实流动资产', initial],
-      ['应急金目标', money(forecast.emergencyTargetCents)],
-      ['最低流动资金', pending || privacy || unmodeled ? money(null) : `${forecast.lowestLiquidMonth} · ${money(forecast.lowestLiquidCents)}`],
-      ['首次资金缺口', privacy ? '••••' : unmodeled ? '未来支出尚未建模' : pending ? '待核实' : forecast.firstShortfallMonth ?? '已录入计划内未见缺口'],
-      ['留足应急金后当前可自由支配金额', money(forecast.freelyAvailableCents)]],
-    headers: ['月份', '预计流入', '预计流出', '净变动', '预计期末流动资金', '较应急金目标差额', '资金状态'],
+      [daily ? '安全底线（含已锁定专款）' : '应急金目标', money(forecast.emergencyTargetCents)],
+      [daily ? '最低日内流动资金' : '最低流动资金', pending || privacy || unmodeled ? money(null) : `${forecast.lowestLiquidMonth} · ${money(forecast.lowestLiquidCents)}`],
+      ['首次资金缺口', privacy ? '••••' : unmodeled ? '未来支出尚未建模' : pending ? '待核实' :
+        forecast.firstShortfallDate ?? forecast.firstShortfallMonth ?? '已录入计划内未见缺口'],
+      [daily ? '90 天安全额外支出' : '留足应急金后当前可自由支配金额', money(forecast.freelyAvailableCents)]],
+    headers: ['月份', '预计流入', '预计流出', '净变动', '预计期末流动资金', daily ? '月末距安全底线' : '较应急金目标差额', '资金状态'],
     rows: forecast.months.map(row => [row.month, money(row.inflowCents), money(row.outflowCents), money(row.netCents),
-      money(unmodeled ? null : row.endingLiquidCents), money(unmodeled ? null : row.emergencyDeltaCents),
+      money(unmodeled || pending ? null : row.endingLiquidCents), money(unmodeled || pending ? null : row.emergencyDeltaCents),
       privacy ? '••••' : unmodeled ? '未来支出尚未建模' : pending ? '待核实' : row.hasShortfall ? '资金缺口' :
+        daily ? (row.belowEmergency ? '日内低于安全底线' : '满足安全底线') :
         row.belowEmergency ? '低于应急金目标' : row.belowEmergency === null ? '应急金目标待设' : '达到应急金目标']),
     items: (items ?? []).map((row, index) => ({
       id: row.id, title: privacy ? `计划项 ${index + 1}` : row.name, note: privacy ? '' : row.note,
       fields: [['方向', row.direction === 'income' ? '收入' : '支出'], ['金额', money(row.amountCents)],
         ['时间', row.kind === 'one_time' ? row.targetMonth :
           `${cashFrequencies[row.frequency]} · ${row.startMonth}${row.endMonth ? ' 至 ' + row.endMonth : ' 起'}`],
-        ['状态', row.active ? '启用' : '停用'],
+          ['状态', row.active ? '启用' : '停用'],
+          ...(!privacy && row.account ? [['收付账户', row.account]] : []),
+          ...(!privacy && (row.dueDate || row.dueDay) ? [['收付款日', row.dueDate || '当期 ' + row.dueDay + ' 日']] : []),
+          ...(row.formsAsset ? [['去向', '形成资产']] : []), ...(row.adjustable ? [['支出属性', '可压减的日常支出']] : []),
+          ...(row.repaysPrincipal ? [['去向', '偿还本金']] : []),
         ...(row.essential || row.subscription ? [['标签', [row.essential ? '必要支出' : '', row.subscription ? '订阅' : ''].filter(Boolean).join(' · ')]] : [])],
     })),
   };
@@ -217,15 +253,13 @@ export function planningSections(diagnostics, portfolio, { amount, ratio, privac
         ['偏离（百分点）', row.deviationRate == null ? '—' : privacy ? '••••' : (100 * row.deviationRate).toFixed(2)], ['参考调仓额', money(row.rebalanceCents)]],
     })) },
   ];
-  if (portfolio) sections.push({ title: '资产与持仓', fields: [['总成本', money(portfolio.costCents)], ['总市值', money(portfolio.marketValueCents)],
-    ['浮动盈亏', money(portfolio.profitCents)], ['收益率', ratio(portfolio.returnRate)], ['持仓占比合计', ratio(portfolio.weight)]],
+  if (portfolio) sections.push({ title: '资产与持仓', fields: [...costSummary(portfolio, money, ratio), ['持仓占比合计', ratio(portfolio.weight)]],
   children: portfolio.holdings.map((row, index) => ({
     title: privacy ? `持仓 ${index + 1}` : [row.name, row.code].filter(Boolean).join(' · '),
     fields: [['资产大类', assetClassLabels[row.assetClass]], ['入表口径', row.includeInNetWorth ? '独立计入' : '仅统计持仓盈亏'],
       ['估值日期', privacy ? '••••' : row.valuationDate], ...(privacy || row.units !== '0' || row.assetClass !== 'foreign_currency' ?
         [['份额', privacy ? '••••' : row.units]] : []), ...holdingQuoteFields(row, privacy),
-      ['人民币成本', money(row.costCents)], ['人民币市值', money(row.marketValueCents)],
-      ['浮动盈亏', money(row.profitCents)], ['收益率', ratio(row.returnRate)], ['持仓占比', ratio(row.weight)],
+      ...costSummary(row, money, ratio), ['持仓占比', ratio(row.weight)],
       ...(!privacy && row.account ? [['关联账户', row.account]] : [])],
     note: privacy ? '' : row.note,
   })) });
@@ -251,12 +285,17 @@ export function primaryCategories(data, type = 'expense') {
   const groups = new Map();
   for (const row of effectiveEntries(data)) {
     if ((row.amountCents < 0) !== (type === 'expense')) continue;
-    const name = primaryName(row);
-    if (!groups.has(name)) groups.set(name, { name, amountCents: 0, count: 0, transactionIds: [] });
-    const item = groups.get(name);
-    item.amountCents += Math.abs(row.amountCents);
-    item.count++;
-    item.transactionIds.push(row.id);
+    const seen = new Set();
+    for (const part of row.splits?.length ? row.splits : [row]) {
+      const name = primaryName(part);
+      if (!groups.has(name)) groups.set(name, { name, amountCents: 0, count: 0, transactionIds: [] });
+      const item = groups.get(name);
+      item.amountCents += Math.abs(part.amountCents);
+      if (seen.has(name)) continue;
+      seen.add(name);
+      item.count++;
+      item.transactionIds.push(row.id);
+    }
   }
   const total = [...groups.values()].reduce((sum, item) => sum + item.amountCents, 0);
   return [...groups.values()].sort((a, b) => b.amountCents - a.amountCents || a.name.localeCompare(b.name, 'zh-CN'))
@@ -269,10 +308,15 @@ export const traitLabels = { essential: '刚性必要', discretionary: '弹性�
 export function selectedTransactions(data, selection, privacy = false) {
   if (privacy) return null;
   const [kind, key] = selection.split(':');
+  if (kind === 'day' && /^\d{4}-\d{2}-\d{2}$/u.test(key) && key.startsWith(data.month + '-')) {
+    const rows = (data.transactions ?? []).filter(row => row.date === key && !row.excluded && !row.referenceOnly);
+    return { label: key + ' · 当日流水', rows: chronological(rows) };
+  }
   const impact = data.reports?.lifeImpact;
   const entries = effectiveEntries(data);
   let target;
   if (kind === 'expense' || kind === 'income') target = primaryCategories(data, kind)[Number(key)];
+  if (kind === 'netExpense') target = data.reports?.spending?.net?.categories[Number(key)];
   if (kind === 'cluster') target = impact?.clusters.find(item => item.key === key);
   if (kind === 'trait') target = impact?.stats.traits.find(item => item.key === key);
   if (kind === 'day' && key === 'focus') {
@@ -307,22 +351,101 @@ export function coreAssets(data, latestPortfolio, privacy = false) {
   const liabilities = (balance.liabilities ?? []).filter(item => item.balanceRole !== 'channel_only');
   const groups = [
     { key: 'bank', label: '银行卡与银行理财', kinds: ['money_market', 'fixed_income', 'equity', 'other_asset'], rows: banks.map(row =>
-      ({ name: row.account, status: row.closingStatus, cents: row.closingCents, included: row.closingStatus === 'verified' })) },
+      ({ name: row.account, status: row.closingStatus, cents: row.closingCents,
+        includedCents: row.closingStatus === 'verified' ? row.closingCents : 0, included: row.closingStatus === 'verified', parts: [] })) },
     { key: 'foreign', label: '虚拟 Visa 卡与外币资产', kinds: ['foreign_currency'], rows: [] },
     { key: 'crypto', label: '虚拟货币', kinds: ['crypto'], rows: [] },
   ];
   for (const item of holdings) {
+    const missingCost = item.fxAttribution && item.actualCnyCostCents == null && item.foreignCost == null;
     const group = groups.find(row => row.kinds.includes(item.assetClass));
     if (!group) continue;
+    const included = item.includeInNetWorth !== false;
+    const bankMatch = group.key === 'bank' && included ?
+      group.rows.find(row => row.parts && (row.name === item.platform || row.name === item.account)) : null;
+    if (bankMatch && Number.isFinite(item.marketValueCents)) {
+      if (!bankMatch.parts.length && Number.isFinite(bankMatch.cents)) bankMatch.parts.push({ name: '活期', cents: bankMatch.cents });
+      bankMatch.parts.push({ name: item.code || item.name, cents: item.marketValueCents });
+      bankMatch.cents = (Number.isFinite(bankMatch.cents) ? bankMatch.cents : 0) + item.marketValueCents;
+      bankMatch.includedCents = (bankMatch.includedCents ?? 0) + item.marketValueCents;
+      bankMatch.included = true;
+      bankMatch.date = item.valuationDate;
+      if (bankMatch.status !== 'verified') bankMatch.status = 'valued';
+      if (Number.isFinite(item.profitCents) && !missingCost) {
+        bankMatch.profitCents = (bankMatch.profitCents ?? 0) + item.profitCents;
+        bankMatch.returnRate = item.returnRate;
+      }
+      continue;
+    }
     group.rows.push({ name: item.name, platform: item.platform, status: 'valued', cents: item.marketValueCents,
-      included: item.includeInNetWorth !== false, date: item.valuationDate, fxNote: fxDisclosure(item),
+      includedCents: included ? item.marketValueCents : 0,
+      included, date: item.valuationDate, fxNote: fxDisclosure(item), fxFields: fxFields(item),
+      referenceProfit: Boolean(item.fxAttribution && item.actualCnyCostCents == null),
       native: item.foreignMarketValue != null && item.currency && item.currency !== 'CNY' ?
-        `${item.foreignMarketValue} ${item.currency}` : null, profitCents: item.profitCents, returnRate: item.returnRate });
+        `${item.foreignMarketValue} ${item.currency}` : null, profitCents: missingCost ? null : item.profitCents, returnRate: missingCost ? null : item.returnRate });
   }
   for (const group of groups) {
-    const included = group.rows.filter(row => row.included && Number.isFinite(row.cents));
-    group.cents = included.length ? included.reduce((sum, row) => sum + row.cents, 0) : null;
+    const included = group.rows.filter(row => row.included && Number.isFinite(row.includedCents ?? row.cents));
+    group.cents = included.length ? included.reduce((sum, row) => sum + (row.includedCents ?? row.cents), 0) : null;
   }
   return { month, groups: groups.filter(group => group.rows.length), liabilities, reference,
     totalCents: groups.some(group => group.cents != null) ? groups.reduce((sum, group) => sum + (group.cents ?? 0), 0) : null };
+}
+
+export const reviewTags = Object.freeze({ essential: '必要', discretionary: '可选', impulsive: '冲动',
+  great_value: '超值', satisfied: '满意', neutral: '一般', regret: '后悔' });
+
+export function reviewText(review) {
+  return [reviewTags[review?.necessity], reviewTags[review?.satisfaction], review?.motive].filter(Boolean).join(' · ');
+}
+
+export function transactionSearchText(row) {
+  return [row.description, row.account, row.toAccount, row.category, row.originalCategory, ...(row.tags ?? []),
+    row.merchant, row.canonicalMerchant, row.reference, row.original?.filename ?? row.filename, row.original?.raw ?? row.raw,
+    reviewText(row.review), row.financialEvent?.title, ...(row.splits ?? []).map(part => part.category)]
+    .filter(Boolean).join('\n').normalize('NFKC').toLowerCase();
+}
+
+export function matchesTransaction(row, filters) {
+  const { type, category, account, trait, reviewTag, startDate, endDate, minCents, maxCents, query } = filters;
+  const kind = row.kind === 'transfer' ? 'transfer' : row.amountCents < 0 ? 'expense' : 'income';
+  const value = Math.abs(row.amountCents);
+  if (type && type !== 'all' && type !== kind) return false;
+  if (account && ![row.account, row.toAccount].includes(account)) return false;
+  if (category && ![row.category, row.categoryParent, ...(row.splits ?? []).flatMap(part =>
+    [part.category, part.category.split(' / ')[0]])].includes(category)) return false;
+  if (trait && !(row.splitTraits?.length ? row.splitTraits : [row.categoryTrait]).some(item => (item ?? 'unclassified') === trait)) return false;
+  if (startDate && row.date < startDate || endDate && row.date > endDate) return false;
+  if (minCents != null && value < minCents || maxCents != null && value > maxCents) return false;
+  if (reviewTag && ![row.review?.necessity, row.review?.satisfaction, row.review?.motive].includes(reviewTag)) return false;
+  return !query?.trim() || transactionSearchText(row).includes(query.trim().normalize('NFKC').toLowerCase());
+}
+
+export function merchantRanking(transactions, privacy = false) {
+  if (privacy) return [];
+  const groups = new Map();
+  for (const row of chronological(transactions)) {
+    if (row.excluded || row.referenceOnly || row.kind === 'transfer' || !row.netExpenseCents) continue;
+    const merchant = row.canonicalMerchant || '商户不明';
+    const key = merchant.normalize('NFKC').toLowerCase();
+    if (!groups.has(key)) groups.set(key, { merchant, count: 0, grossCents: 0, netCents: 0, refundCents: 0,
+      recoveryCents: 0, transactionIds: [], months: new Map(), aliases: new Set() });
+    const item = groups.get(key);
+    const month = row.date.slice(0, 7);
+    item.transactionIds.push(row.id);
+    item.netCents += row.netExpenseCents;
+    item.months.set(month, (item.months.get(month) ?? 0) + row.netExpenseCents);
+    if (row.amountCents < 0) {
+      item.count++;
+      item.grossCents -= row.amountCents;
+      if (row.merchant) item.aliases.add(row.merchant);
+    } else {
+      item.recoveryCents += row.amountCents;
+      if (row.expenseOffset?.kind === 'refund') item.refundCents += row.amountCents;
+    }
+  }
+  return [...groups.values()].map(({ months, aliases, ...item }) => ({ ...item, aliases: [...aliases],
+    averageCents: item.count ? Math.round(item.netCents / item.count) : null,
+    months: [...months].map(([month, amountCents]) => ({ month, amountCents })) }))
+    .sort((a, b) => b.netCents - a.netCents || b.count - a.count || a.merchant.localeCompare(b.merchant, 'zh-CN'));
 }
